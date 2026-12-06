@@ -133,6 +133,10 @@ type proxyManager struct {
 	logf  logger.Logf
 	store *stateStore
 
+	// limitLogf is a rate-limited version of logf, used for the messages
+	// that are logged for every intercepted packet.
+	limitLogf logger.Logf
+
 	// netMon is the network monitor of the app. It is set once the backend
 	// is created.
 	netMon *netmon.Monitor
@@ -146,6 +150,10 @@ type proxyManager struct {
 	// VPN is set up again with the new routes. It is nil until the
 	// backend has been created.
 	reconfigure func()
+
+	// pendingReconfigure reports that the configuration changed before the
+	// backend was ready, so that the VPN is set up again when it is.
+	pendingReconfigure bool
 
 	mu     sync.Mutex
 	cfg    ProxyConfig
@@ -175,6 +183,20 @@ type proxyManager struct {
 	// Tailscale tunnel. The traffic to them is not forwarded through the
 	// proxy.
 	tailscaleNets atomic.Pointer[netipx.IPSet]
+
+	// deviceTrafficRouted reports whether the VPN currently routes the
+	// traffic of the device through the app, that is whether the default
+	// route is part of the routes of the VPN.
+	deviceTrafficRouted atomic.Bool
+
+	// interceptedPackets is the number of packets of the device that were
+	// forwarded through the proxy.
+	interceptedPackets atomic.Uint64
+
+	// lastError is the last error that happened while the traffic of the
+	// device was forwarded through the proxy. It is nil when there was no
+	// error.
+	lastError atomic.Pointer[string]
 }
 
 // proxyManagerPtr is the proxy manager of the running app, if any. It is
@@ -191,6 +213,7 @@ func newProxyManager(logf logger.Logf, store *stateStore) (*proxyManager, error)
 		logf:  logf,
 		store: store,
 	}
+	m.limitLogf = logger.RateLimitedFn(logf, 1*time.Minute, 2, 10)
 	m.cfg = m.load()
 
 	// The local bridge forwards the connections to the user's proxy. It
@@ -320,8 +343,16 @@ func (m *proxyManager) apply() {
 	if m.rebind != nil {
 		m.rebind()
 	}
-	if m.reconfigure != nil {
-		m.reconfigure()
+	m.mu.Lock()
+	reconfigure := m.reconfigure
+	if reconfigure == nil {
+		// The backend is not ready yet: the VPN is set up again when it
+		// is.
+		m.pendingReconfigure = true
+	}
+	m.mu.Unlock()
+	if reconfigure != nil {
+		reconfigure()
 	}
 }
 
@@ -334,7 +365,16 @@ func (m *proxyManager) setRebind(f func()) {
 // setReconfigure sets the function used to set up the VPN again after the
 // proxy configuration changed.
 func (m *proxyManager) setReconfigure(f func()) {
+	m.mu.Lock()
 	m.reconfigure = f
+	pending := m.pendingReconfigure
+	m.pendingReconfigure = false
+	m.mu.Unlock()
+	if pending {
+		// The configuration changed before the backend was ready, so the
+		// VPN has to be set up again now.
+		f()
+	}
 }
 
 // setTUN sets the TUN device of the app and the TUN wrapper of the engine,
@@ -351,11 +391,17 @@ func (m *proxyManager) setTUN(tundev *tstun.Wrapper, devices *multiTUN) {
 
 	orig := tundev.PreFilterPacketOutboundToWireGuardNetstackIntercept
 	tundev.PreFilterPacketOutboundToWireGuardNetstackIntercept = func(p *packet.Parsed, t *tstun.Wrapper, g *gro.GRO) (filter.Response, *gro.GRO) {
+		// The netstack handles the packets that are addressed to the
+		// node itself, such as the queries to the MagicDNS server
+		// (100.100.100.100). They are not proxied.
+		if orig != nil {
+			res, g := orig(p, t, g)
+			if res.IsDrop() {
+				return res, g
+			}
+		}
 		if m.intercept(p) {
 			return filter.DropSilently, g
-		}
-		if orig != nil {
-			return orig(p, t, g)
 		}
 		return filter.Accept, g
 	}
@@ -364,7 +410,10 @@ func (m *proxyManager) setTUN(tundev *tstun.Wrapper, devices *multiTUN) {
 // setRoutes sets the routes that are routed through the Tailscale tunnel.
 // The traffic to the other addresses is forwarded through the proxy, when
 // the user asked for it.
-func (m *proxyManager) setRoutes(routes []netip.Prefix) {
+//
+// The local addresses are the addresses of the node itself: the traffic to
+// them is handled by the app, and is not proxied.
+func (m *proxyManager) setRoutes(routes []netip.Prefix, localAddrs []netip.Prefix) {
 	set := netipx.IPSetBuilder{}
 	for _, r := range routes {
 		// The default route is not part of the Tailscale tunnel when the
@@ -372,6 +421,9 @@ func (m *proxyManager) setRoutes(routes []netip.Prefix) {
 		if r.Bits() == 0 {
 			continue
 		}
+		set.AddPrefix(r)
+	}
+	for _, r := range localAddrs {
 		set.AddPrefix(r)
 	}
 	nets, err := set.IPSet()
@@ -397,12 +449,48 @@ func (m *proxyManager) intercept(p *packet.Parsed) bool {
 		// The link-local and the multicast traffic is not proxied.
 		return false
 	}
-	if nets := m.tailscaleNets.Load(); nets != nil && nets.Contains(dst) {
+	nets := m.tailscaleNets.Load()
+	if nets == nil {
+		// The routes of the Tailscale tunnel are not known yet, so the
+		// traffic is not intercepted: the traffic to the Tailscale nodes
+		// must not be proxied.
+		return false
+	}
+	if nets.Contains(dst) {
 		// The traffic to the Tailscale nodes goes through the tunnel.
 		return false
 	}
-	s.InjectPacket(p.Buffer(), p.IPVersion == 4)
+	m.interceptedPackets.Add(1)
+	m.limitLogf("proxy: intercepted a packet to %v", dst)
+	// The stack is IPv4 or IPv6, and the packets of the device are
+	// injected with the protocol they use.
+	s.InjectPacket(p.Buffer(), p.IPVersion == 6)
 	return true
+}
+
+// setDeviceTrafficRouted records whether the VPN routes the traffic of the
+// device through the app.
+func (m *proxyManager) setDeviceTrafficRouted(v bool) {
+	if m.deviceTrafficRouted.Swap(v) == v {
+		return
+	}
+	if v {
+		m.logf("proxy: the VPN now routes the traffic of the device through the app")
+	} else {
+		m.logf("proxy: the VPN no longer routes the traffic of the device through the app")
+	}
+}
+
+// setError records the last error that happened while the traffic of the
+// device was forwarded through the proxy.
+func (m *proxyManager) setError(err error) {
+	if err == nil {
+		m.lastError.Store(nil)
+		return
+	}
+	s := err.Error()
+	m.lastError.Store(&s)
+	m.logf("proxy: %v", err)
 }
 
 // updateStack starts or stops the local stack that forwards the traffic of
@@ -428,10 +516,11 @@ func (m *proxyManager) updateStack() {
 		WritePacket: m.writePacket,
 	})
 	if err != nil {
-		m.logf("proxy: unable to start the local stack: %v", err)
+		m.setError(fmt.Errorf("unable to start the local stack: %w", err))
 		return
 	}
 	m.stack.Store(s)
+	m.setError(nil)
 	m.logf("proxy: the traffic of the device is routed through the proxy")
 }
 
@@ -446,9 +535,17 @@ func (m *proxyManager) routesDeviceTraffic() bool {
 func (m *proxyManager) dialThroughProxy(ctx context.Context, network, addr string) (net.Conn, error) {
 	t := m.target()
 	if t == nil {
-		return nil, errors.New("proxy: no proxy is configured")
+		err := errors.New("proxy: no proxy is configured")
+		m.setError(err)
+		return nil, err
 	}
-	return t.Dial(ctx, &outboundDialer{m: m}, network, addr)
+	conn, err := t.Dial(ctx, &outboundDialer{m: m}, network, addr)
+	if err != nil {
+		m.setError(fmt.Errorf("unable to connect to %s through the proxy: %w", addr, err))
+		return nil, err
+	}
+	m.logf("proxy: connected to %s through the proxy", addr)
+	return conn, nil
 }
 
 // writePacket writes a packet to the TUN device of the app.
@@ -551,9 +648,96 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// ProxyStatus describes the state of the proxy, for the diagnostics shown in
+// the app.
+type ProxyStatus struct {
+	// Enabled reports whether the proxy is enabled.
+	Enabled bool `json:"enabled"`
+
+	// Type is the type of the proxy.
+	Type string `json:"type"`
+
+	// Address is the "host:port" address of the proxy.
+	Address string `json:"address"`
+
+	// RouteTailscaleTraffic reports whether the traffic of the Tailscale
+	// tunnel is routed through the proxy.
+	RouteTailscaleTraffic bool `json:"routeTailscaleTraffic"`
+
+	// RouteDeviceTraffic reports whether the user asked for the traffic of
+	// the device to be routed through the proxy.
+	RouteDeviceTraffic bool `json:"routeDeviceTraffic"`
+
+	// DeviceTrafficRouted reports whether the VPN currently routes the
+	// traffic of the device through the app. When it is false, the
+	// traffic of the other applications of the device does not go through
+	// the proxy.
+	DeviceTrafficRouted bool `json:"deviceTrafficRouted"`
+
+	// InterceptedPackets is the number of packets of the device that were
+	// forwarded through the proxy.
+	InterceptedPackets uint64 `json:"interceptedPackets"`
+
+	// Connections is the number of connections of the device that were
+	// forwarded through the proxy.
+	Connections uint64 `json:"connections"`
+
+	// FailedConnections is the number of connections of the device that
+	// could not be forwarded through the proxy.
+	FailedConnections uint64 `json:"failedConnections"`
+
+	// LastError is the last error that happened while the traffic of the
+	// device was forwarded through the proxy.
+	LastError string `json:"lastError"`
+}
+
+// status returns the state of the proxy.
+func (m *proxyManager) status() ProxyStatus {
+	cfg := m.current()
+	st := ProxyStatus{
+		Enabled:               cfg.Enabled,
+		Type:                  cfg.Type,
+		RouteTailscaleTraffic: cfg.RouteTailscaleTraffic,
+		RouteDeviceTraffic:    cfg.RouteDeviceTraffic,
+		DeviceTrafficRouted:   m.deviceTrafficRouted.Load(),
+		InterceptedPackets:    m.interceptedPackets.Load(),
+	}
+	if cfg.Enabled {
+		st.Address = cfg.address()
+	}
+	if s := m.stack.Load(); s != nil {
+		stats := s.Stats()
+		st.Connections = stats.Connections
+		st.FailedConnections = stats.FailedConnections
+	}
+	if e := m.lastError.Load(); e != nil {
+		st.LastError = *e
+	}
+	return st
+}
+
 func init() {
 	localapi.Register("proxy-settings", serveProxySettings)
 	localapi.Register("proxy-test", serveProxyTest)
+	localapi.Register("proxy-status", serveProxyStatus)
+}
+
+// serveProxyStatus serves the "proxy-status" localapi endpoint, which
+// returns the state of the proxy.
+func serveProxyStatus(h *localapi.Handler, w http.ResponseWriter, r *http.Request) {
+	m := proxyManagerPtr.Load()
+	if m == nil {
+		http.Error(w, "the proxy is not available", http.StatusServiceUnavailable)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(m.status()); err != nil {
+		log.Printf("proxy: unable to write the proxy status: %v", err)
+	}
 }
 
 // serveProxySettings serves the "proxy-settings" localapi endpoint, which

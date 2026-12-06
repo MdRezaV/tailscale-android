@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tailscale.ipn.ui.dataSource.ProxySettingsDataSource
 import com.tailscale.ipn.ui.model.ProxySettings
+import com.tailscale.ipn.ui.model.ProxyStatus
 import com.tailscale.ipn.ui.model.ProxyType
 import com.tailscale.ipn.util.TSLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,11 +71,24 @@ class ProxySettingsViewModel(
   private val _isTesting = MutableStateFlow(false)
   val isTesting: StateFlow<Boolean> = _isTesting.asStateFlow()
 
+  private val _status = MutableStateFlow<ProxyStatus?>(null)
+  val status: StateFlow<ProxyStatus?> = _status.asStateFlow()
+
   init {
     dataSource.load(viewModelScope) { result ->
       result
           .onSuccess { settings -> _uiState.value = settings.toUiState() }
           .onFailure { TSLog.w(TAG, "Failed to fetch the proxy settings: $it") }
+    }
+    refreshStatus()
+  }
+
+  /** Refreshes the state of the proxy. */
+  fun refreshStatus() {
+    dataSource.status(viewModelScope) { result ->
+      result
+          .onSuccess { _status.value = it }
+          .onFailure { TSLog.w(TAG, "Failed to fetch the proxy status: $it") }
     }
   }
 
@@ -147,6 +161,7 @@ class ProxySettingsViewModel(
           .onSuccess {
             _uiState.value = it.toUiState()
             _statusMessage.value = "The proxy settings were saved."
+            refreshStatus()
           }
           .onFailure {
             TSLog.w(TAG, "Failed to save the proxy settings: $it")

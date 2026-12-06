@@ -34,3 +34,31 @@ object ProxyType {
   const val SOCKS5 = "socks5"
   const val HTTP = "http"
 }
+
+/** The state of the proxy, as reported by the app. */
+@Serializable
+data class ProxyStatus(
+    /** Whether the proxy is enabled. */
+    val enabled: Boolean = false,
+    /** The type of the proxy. */
+    val type: String = ProxyType.HTTP,
+    /** The "host:port" address of the proxy. */
+    val address: String = "",
+    /** Whether the traffic of the Tailscale tunnel is routed through the proxy. */
+    val routeTailscaleTraffic: Boolean = false,
+    /** Whether the user asked for the traffic of the device to be routed through the proxy. */
+    val routeDeviceTraffic: Boolean = false,
+    /**
+     * Whether the VPN currently routes the traffic of the device through the app. When it is false,
+     * the traffic of the other applications of the device does not go through the proxy.
+     */
+    val deviceTrafficRouted: Boolean = false,
+    /** The number of packets of the device that were forwarded through the proxy. */
+    val interceptedPackets: Long = 0,
+    /** The number of connections of the device that were forwarded through the proxy. */
+    val connections: Long = 0,
+    /** The number of connections of the device that could not be forwarded through the proxy. */
+    val failedConnections: Long = 0,
+    /** The last error that happened while the traffic of the device was proxied. */
+    val lastError: String = "",
+)

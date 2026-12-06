@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.components.Header
 import com.tailscale.ipn.ui.components.ListItemSwitch
 import com.tailscale.ipn.ui.dataSource.ProxySettingsDataSource
+import com.tailscale.ipn.ui.model.ProxyStatus
 import com.tailscale.ipn.ui.model.ProxyType
 import com.tailscale.ipn.ui.theme.AppTheme
 import com.tailscale.ipn.ui.theme.listItem
@@ -55,12 +57,24 @@ fun ProxySettingsView(
   val factory = remember(dataSource) { ProxySettingsViewModelFactory(dataSource) }
   val proxySettingsViewModel: ProxySettingsViewModel = viewModel(factory = factory)
   val state by proxySettingsViewModel.uiState.collectAsStateWithLifecycle()
+  val status by proxySettingsViewModel.status.collectAsStateWithLifecycle()
   val errorMessage by proxySettingsViewModel.errorMessage.collectAsStateWithLifecycle()
   val statusMessage by proxySettingsViewModel.statusMessage.collectAsStateWithLifecycle()
   val isTesting by proxySettingsViewModel.isTesting.collectAsStateWithLifecycle()
 
+  // Refresh the status regularly, so that the counters of the proxied
+  // traffic can be watched while the other applications of the device are
+  // used.
+  LaunchedEffect(Unit) {
+    while (true) {
+      kotlinx.coroutines.delay(2000)
+      proxySettingsViewModel.refreshStatus()
+    }
+  }
+
   ProxySettingsScreen(
       state = state,
+      status = status,
       isTesting = isTesting,
       onTypeChange = proxySettingsViewModel::setType,
       onHostChange = proxySettingsViewModel::setHost,
@@ -72,6 +86,7 @@ fun ProxySettingsView(
       onRouteDeviceTrafficChange = proxySettingsViewModel::setRouteDeviceTraffic,
       onSave = { proxySettingsViewModel.save {} },
       onTest = { proxySettingsViewModel.testConnection() },
+      onRefreshStatus = { proxySettingsViewModel.refreshStatus() },
       backToSettings = backToSettings,
       isTv = AndroidTVUtil.isAndroidTV(),
   )
@@ -106,6 +121,7 @@ fun ProxySettingsView(
 @Composable
 private fun ProxySettingsScreen(
     state: ProxySettingsUiState,
+    status: ProxyStatus?,
     isTesting: Boolean,
     onTypeChange: (String) -> Unit,
     onHostChange: (String) -> Unit,
@@ -117,6 +133,7 @@ private fun ProxySettingsScreen(
     onRouteDeviceTrafficChange: (Boolean) -> Unit,
     onSave: () -> Unit,
     onTest: () -> Unit,
+    onRefreshStatus: () -> Unit,
     backToSettings: () -> Unit,
     isTv: Boolean,
 ) {
@@ -161,7 +178,6 @@ private fun ProxySettingsScreen(
               )
             },
         )
-
         Lists.ItemDivider()
         ProxyTextField(
             label = stringResource(R.string.proxy_settings_host),
@@ -220,6 +236,11 @@ private fun ProxySettingsScreen(
               )
             },
         )
+
+        if (status != null) {
+          Lists.ItemDivider()
+          ProxyStatusSection(status = status, onRefresh = onRefreshStatus)
+        }
 
         Lists.ItemDivider()
         ListItem(
@@ -284,6 +305,65 @@ private fun ProxySettingsScreen(
 }
 
 @Composable
+private fun ProxyStatusSection(status: ProxyStatus, onRefresh: () -> Unit) {
+  ListItem(
+      colors = MaterialTheme.colorScheme.listItem,
+      headlineContent = {
+        Text(
+            stringResource(R.string.proxy_settings_status),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+      },
+      supportingContent = {
+        Column {
+          StatusLine(
+              stringResource(R.string.proxy_settings_status_address),
+              status.address.ifEmpty { "-" },
+          )
+          StatusLine(
+              stringResource(R.string.proxy_settings_status_device_traffic),
+              stringResource(
+                  if (status.deviceTrafficRouted) R.string.proxy_settings_status_yes
+                  else R.string.proxy_settings_status_no
+              ),
+          )
+          StatusLine(
+              stringResource(R.string.proxy_settings_status_packets),
+              status.interceptedPackets.toString(),
+          )
+          StatusLine(
+              stringResource(R.string.proxy_settings_status_connections),
+              status.connections.toString(),
+          )
+          if (status.failedConnections > 0) {
+            StatusLine(
+                stringResource(R.string.proxy_settings_status_failed_connections),
+                status.failedConnections.toString(),
+            )
+          }
+          if (status.lastError.isNotEmpty()) {
+            StatusLine(stringResource(R.string.proxy_settings_status_last_error), status.lastError)
+          }
+        }
+      },
+      trailingContent = {
+        TextButton(onClick = onRefresh) {
+          Text(stringResource(R.string.proxy_settings_status_refresh))
+        }
+      },
+  )
+}
+
+@Composable
+private fun StatusLine(label: String, value: String) {
+  Text(
+      "$label: $value",
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+  )
+}
+
+@Composable
 private fun ProxyTypeOption(label: String, selected: Boolean, onSelect: () -> Unit) {
   ListItem(
       modifier = Modifier.clickable { onSelect() },
@@ -340,6 +420,7 @@ private fun ProxySettingsPreview() {
                 routeTailscaleTraffic = true,
                 routeDeviceTraffic = false,
             ),
+        status = ProxyStatus(address = "127.0.0.1:1080", deviceTrafficRouted = true),
         isTesting = false,
         onTypeChange = {},
         onHostChange = {},
@@ -351,6 +432,7 @@ private fun ProxySettingsPreview() {
         onRouteDeviceTrafficChange = {},
         onSave = {},
         onTest = {},
+        onRefreshStatus = {},
         backToSettings = {},
         isTv = false,
     )

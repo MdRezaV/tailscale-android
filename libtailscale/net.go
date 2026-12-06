@@ -146,19 +146,22 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 
 	// The routes that are routed through the Tailscale tunnel.
 	tailscaleRoutes := rcfg.Routes
+	deviceTrafficRouted := false
 	if b.proxyMgr != nil {
 		// The traffic that is not routed through the Tailscale tunnel is
 		// forwarded through the proxy by the local proxy stack. It has to
 		// reach the app first, so the default route is added to the
 		// routes of the VPN.
-		b.proxyMgr.setRoutes(tailscaleRoutes)
-		if b.proxyMgr.routesDeviceTraffic() && !hasDefaultRoute(tailscaleRoutes) {
+		b.proxyMgr.setRoutes(tailscaleRoutes, rcfg.LocalAddrs)
+		deviceTrafficRouted = b.proxyMgr.routesDeviceTraffic()
+		if deviceTrafficRouted && !hasDefaultRoute(tailscaleRoutes) {
 			tailscaleRoutes = append(slices.Clone(tailscaleRoutes),
 				netip.PrefixFrom(netip.IPv4Unspecified(), 0),
 				netip.PrefixFrom(netip.IPv6Unspecified(), 0),
 			)
 		}
 	}
+	b.logger.Logf("updateTUN: routing the traffic of the device through the app: %v", deviceTrafficRouted)
 
 	if useExclude {
 		// For API 33+, use ExcludeRoute for LocalRoutes and AddRoute for Routes.
@@ -266,6 +269,10 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 
 	if b.devices.Up() {
 		b.logger.Logf("tunnel brought up")
+	}
+
+	if b.proxyMgr != nil {
+		b.proxyMgr.setDeviceTrafficRouted(deviceTrafficRouted)
 	}
 
 	b.lastCfg = rcfg

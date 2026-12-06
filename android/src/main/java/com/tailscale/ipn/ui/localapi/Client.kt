@@ -13,6 +13,7 @@ import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnLocal
 import com.tailscale.ipn.ui.model.IpnState
 import com.tailscale.ipn.ui.model.ProxySettings
+import com.tailscale.ipn.ui.model.ProxyStatus
 import com.tailscale.ipn.ui.model.StableNodeID
 import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.util.InputStreamAdapter
@@ -56,6 +57,7 @@ private object Endpoint {
   const val FAVORITES = "pins"
   const val PROXY_SETTINGS = "proxy-settings"
   const val PROXY_TEST = "proxy-test"
+  const val PROXY_STATUS = "proxy-status"
 }
 
 typealias StatusResponseHandler = (Result<IpnState.Status>) -> Unit
@@ -231,6 +233,11 @@ class Client(
   /** Checks that the configured proxy can reach the Tailscale servers. */
   fun proxyTest(responseHandler: (Result<Unit>) -> Unit) {
     return post(Endpoint.PROXY_TEST, timeoutMillis = 60000L, responseHandler = responseHandler)
+  }
+
+  /** Returns the state of the proxy. */
+  fun proxyStatus(responseHandler: (Result<ProxyStatus>) -> Unit) {
+    get(Endpoint.PROXY_STATUS, responseHandler = responseHandler)
   }
 
   private inline fun <reified T> get(

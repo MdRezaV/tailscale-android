@@ -267,7 +267,13 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 				break
 			}
 			if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
-				a.closeVpnService(err, b)
+				// Do not close the VPN service: the tailnet keeps working,
+				// only the traffic of the device is not proxied.
+				log.Printf("proxy: unable to set the VPN up again after changing the proxy configuration: %v", err)
+				if b.proxyMgr != nil {
+					b.proxyMgr.setDeviceTrafficRouted(false)
+					b.proxyMgr.setError(fmt.Errorf("unable to set the VPN up again: %w", err))
+				}
 			}
 		case s := <-onVPNRequested:
 			if vpnService.service != nil && vpnService.service.ID() == s.ID() {

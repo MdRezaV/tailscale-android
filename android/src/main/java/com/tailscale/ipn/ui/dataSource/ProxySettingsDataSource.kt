@@ -5,6 +5,7 @@ package com.tailscale.ipn.ui.dataSource
 
 import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.ProxySettings
+import com.tailscale.ipn.ui.model.ProxyStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +27,9 @@ interface ProxySettingsDataSource {
 
   /** Checks that the configured proxy can reach the Tailscale servers. */
   fun test(scope: CoroutineScope, callback: (Result<Unit>) -> Unit)
+
+  /** Returns the state of the proxy. */
+  fun status(scope: CoroutineScope, callback: (Result<ProxyStatus>) -> Unit)
 }
 
 class ProxySettingsDataSourceImpl : ProxySettingsDataSource {
@@ -52,5 +56,9 @@ class ProxySettingsDataSourceImpl : ProxySettingsDataSource {
 
   override fun test(scope: CoroutineScope, callback: (Result<Unit>) -> Unit) {
     Client(scope).proxyTest(callback)
+  }
+
+  override fun status(scope: CoroutineScope, callback: (Result<ProxyStatus>) -> Unit) {
+    Client(scope).proxyStatus(callback)
   }
 }

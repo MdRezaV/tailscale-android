@@ -77,6 +77,24 @@ type Stack struct {
 	// conns is the set of the connections that are being forwarded, so
 	// that they can be closed when the stack is closed.
 	conns map[net.Conn]struct{}
+
+	// stats counts the connections that were forwarded.
+	stats Stats
+}
+
+// Stats are the counters of a Stack.
+type Stats struct {
+	// Connections is the number of connections that were forwarded
+	// through the proxy.
+	Connections uint64
+
+	// FailedConnections is the number of connections that could not be
+	// forwarded through the proxy.
+	FailedConnections uint64
+
+	// ActiveConnections is the number of connections that are currently
+	// forwarded.
+	ActiveConnections int
 }
 
 // New returns a new stack.
@@ -238,6 +256,7 @@ func (s *Stack) trackConn(c net.Conn) {
 		return
 	}
 	s.conns[c] = struct{}{}
+	s.stats.ActiveConnections++
 }
 
 // untrackConn forgets a connection.
@@ -245,6 +264,14 @@ func (s *Stack) untrackConn(c net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.conns, c)
+	s.stats.ActiveConnections--
+}
+
+// Stats returns the counters of the stack.
+func (s *Stack) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stats
 }
 
 // handleTCP forwards a connection of the device through the proxy.
@@ -270,10 +297,16 @@ func (s *Stack) handleTCP(r *tcp.ForwarderRequest) {
 
 	backend, err := s.dial(ctx, "tcp", dst.String())
 	if err != nil {
+		s.mu.Lock()
+		s.stats.FailedConnections++
+		s.mu.Unlock()
 		s.logf("proxytun: cannot connect to %v through the proxy: %v", dst, err)
 		client.Close()
 		return
 	}
+	s.mu.Lock()
+	s.stats.Connections++
+	s.mu.Unlock()
 	s.trackConn(backend)
 	defer func() {
 		s.untrackConn(backend)
