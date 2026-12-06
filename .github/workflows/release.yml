@@ -68,11 +68,14 @@ jobs:
 
       - name: Determine the release version
         id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -eu
-          if [ -n "${{ inputs.tag }}" ]; then
-            tag="${{ inputs.tag }}"
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "push" ]; then
             tag="${GITHUB_REF#refs/tags/}"
           else
             tag="v$(git rev-parse --short HEAD)"
@@ -84,27 +87,26 @@ jobs:
         run: make tailscale-debug.apk
 
       - name: Build the signed release bundle
-        id: bundle
-        if: ${{ secrets.JKS_PASSWORD != '' }}
         env:
+          JKS_PATH: ${{ secrets.JKS_PATH }}
           JKS_PASSWORD: ${{ secrets.JKS_PASSWORD }}
         run: |
           set -eu
-          export JKS_PATH="${{ secrets.JKS_PATH }}"
-          if [ -z "$JKS_PATH" ] || [ ! -f "$JKS_PATH" ]; then
-            echo "JKS_PATH is not set or does not point to a file, skipping the release bundle"
+          if [ -z "$JKS_PASSWORD" ] || [ -z "$JKS_PATH" ] || [ ! -f "$JKS_PATH" ]; then
+            echo "No signing keystore is configured, skipping the signed release bundle"
             exit 0
           fi
           make release
-          echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Collect the release notes
         id: notes
+        env:
+          INPUT_NOTES: ${{ inputs.notes }}
         run: |
           set -eu
           notes_file="$RUNNER_TEMP/release-notes.md"
-          if [ -n "${{ inputs.notes }}" ]; then
-            printf '%s\n' "${{ inputs.notes }}" > "$notes_file"
+          if [ -n "$INPUT_NOTES" ]; then
+            printf '%s\n' "$INPUT_NOTES" > "$notes_file"
           else
             previous=$(git describe --tags --abbrev=0 2>/dev/null || true)
             if [ -n "$previous" ]; then
@@ -129,6 +131,7 @@ jobs:
           if [ -f tailscale-release.aab ]; then
             assets+=(tailscale-release.aab)
           fi
+          log="$RUNNER_TEMP/gh-release.log"
 
           create_release() {
             local args=(release create "$TAG" "${assets[@]}"
@@ -144,15 +147,26 @@ jobs:
             gh "${args[@]}"
           }
 
-          if ! create_release 2>&1 | tee "$RUNNER_TEMP/gh-release.log"; then
-            if grep -q "403" "$RUNNER_TEMP/gh-release.log"; then
-              echo "The release creation failed with a 403 error, retrying through the proxy"
-              export HTTP_PROXY="http://127.0.0.1:10808"
-              export HTTPS_PROXY="http://127.0.0.1:10808"
-              export http_proxy="$HTTP_PROXY"
-              export https_proxy="$HTTPS_PROXY"
-              create_release
-            else
-              exit 1
-            fi
+          upload_assets() {
+            gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          }
+
+          if create_release > "$log" 2>&1; then
+            cat "$log"
+          elif grep -qi "already exists" "$log"; then
+            # The release is already there, replace its assets.
+            cat "$log"
+            upload_assets
+          elif grep -q "403" "$log"; then
+            # The API refused the request, retry it through the proxy.
+            cat "$log"
+            echo "The release creation failed with a 403 error, retrying through the proxy"
+            export HTTP_PROXY="http://127.0.0.1:10808"
+            export HTTPS_PROXY="http://127.0.0.1:10808"
+            export http_proxy="$HTTP_PROXY"
+            export https_proxy="$HTTPS_PROXY"
+            create_release
+          else
+            cat "$log"
+            exit 1
           fi
