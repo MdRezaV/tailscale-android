@@ -12,20 +12,27 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"go4.org/netipx"
 	"tailscale.com/envknob"
 	"tailscale.com/ipn/localapi"
 	"tailscale.com/net/netmon"
 	"tailscale.com/net/netns"
+	"tailscale.com/net/packet"
 	"tailscale.com/net/tshttpproxy"
+	"tailscale.com/net/tstun"
 	"tailscale.com/types/logger"
+	"tailscale.com/wgengine/filter"
+	"tailscale.com/wgengine/netstack/gro"
 
 	"github.com/tailscale/tailscale-android/libtailscale/proxy"
+	"github.com/tailscale/tailscale-android/libtailscale/proxytun"
 )
 
 // The proxy types supported by the user-configurable proxy.
@@ -85,6 +92,15 @@ type ProxyConfig struct {
 	// the SOCKS5 proxies can carry, so it is instead relayed over DERP,
 	// whose connection is itself made through the proxy.
 	RouteTailscaleTraffic bool `json:"routeTailscaleTraffic"`
+
+	// RouteDeviceTraffic reports whether the traffic of the device, that
+	// is the traffic of the other applications, should be routed through
+	// the proxy.
+	//
+	// The traffic is terminated by the app and forwarded through the
+	// proxy. The traffic to the other Tailscale nodes keeps going
+	// through the Tailscale tunnel.
+	RouteDeviceTraffic bool `json:"routeDeviceTraffic"`
 }
 
 // address returns the "host:port" address of the proxy.
@@ -126,14 +142,39 @@ type proxyManager struct {
 	// the backend has been created.
 	rebind func()
 
+	// reconfigure is called after the configuration changes, so that the
+	// VPN is set up again with the new routes. It is nil until the
+	// backend has been created.
+	reconfigure func()
+
 	mu     sync.Mutex
 	cfg    ProxyConfig
 	bridge *proxy.Bridge
+
+	// tundev is the TUN wrapper of the engine. The packets of the device
+	// are intercepted with it.
+	tundev *tstun.Wrapper
+
+	// devices is the TUN device of the app. The packets of the proxied
+	// connections are written to it.
+	devices *multiTUN
+
+	// stack is the local stack that forwards the traffic of the device
+	// through the proxy. It is nil when the traffic of the device is not
+	// routed through the proxy.
+	//
+	// It is read on every packet, so it is not protected by the mutex.
+	stack atomic.Pointer[proxytun.Stack]
 
 	// netnsDialer dials outside of the Tailscale tunnel. On Android it
 	// also protects the socket from the VPN and binds it to the current
 	// network.
 	netnsDialer netns.Dialer
+
+	// tailscaleNets are the addresses that are routed through the
+	// Tailscale tunnel. The traffic to them is not forwarded through the
+	// proxy.
+	tailscaleNets atomic.Pointer[netipx.IPSet]
 }
 
 // proxyManagerPtr is the proxy manager of the running app, if any. It is
@@ -263,8 +304,8 @@ func (m *proxyManager) apply() {
 	m.bridge.SetTarget(m.target())
 
 	if cfg.Enabled {
-		m.logf("proxy: using the %s proxy at %s (route the Tailscale traffic: %v)",
-			cfg.Type, cfg.address(), cfg.RouteTailscaleTraffic)
+		m.logf("proxy: using the %s proxy at %s (route the Tailscale traffic: %v, route the device traffic: %v)",
+			cfg.Type, cfg.address(), cfg.RouteTailscaleTraffic, cfg.RouteDeviceTraffic)
 	} else {
 		m.logf("proxy: not using a proxy")
 	}
@@ -274,8 +315,13 @@ func (m *proxyManager) apply() {
 	// the proxy.
 	setAlwaysDERP(cfg.Enabled && cfg.RouteTailscaleTraffic)
 
+	m.updateStack()
+
 	if m.rebind != nil {
 		m.rebind()
+	}
+	if m.reconfigure != nil {
+		m.reconfigure()
 	}
 }
 
@@ -283,6 +329,138 @@ func (m *proxyManager) apply() {
 // after the proxy configuration changed.
 func (m *proxyManager) setRebind(f func()) {
 	m.rebind = f
+}
+
+// setReconfigure sets the function used to set up the VPN again after the
+// proxy configuration changed.
+func (m *proxyManager) setReconfigure(f func()) {
+	m.reconfigure = f
+}
+
+// setTUN sets the TUN device of the app and the TUN wrapper of the engine,
+// which are used to intercept the traffic of the device and to send the
+// packets of the proxied connections back to it.
+//
+// It must be called after the netstack has been created, as the netstack
+// installs its own interception hook.
+func (m *proxyManager) setTUN(tundev *tstun.Wrapper, devices *multiTUN) {
+	m.mu.Lock()
+	m.tundev = tundev
+	m.devices = devices
+	m.mu.Unlock()
+
+	orig := tundev.PreFilterPacketOutboundToWireGuardNetstackIntercept
+	tundev.PreFilterPacketOutboundToWireGuardNetstackIntercept = func(p *packet.Parsed, t *tstun.Wrapper, g *gro.GRO) (filter.Response, *gro.GRO) {
+		if m.intercept(p) {
+			return filter.DropSilently, g
+		}
+		if orig != nil {
+			return orig(p, t, g)
+		}
+		return filter.Accept, g
+	}
+}
+
+// setRoutes sets the routes that are routed through the Tailscale tunnel.
+// The traffic to the other addresses is forwarded through the proxy, when
+// the user asked for it.
+func (m *proxyManager) setRoutes(routes []netip.Prefix) {
+	set := netipx.IPSetBuilder{}
+	for _, r := range routes {
+		// The default route is not part of the Tailscale tunnel when the
+		// traffic of the device is routed through the proxy.
+		if r.Bits() == 0 {
+			continue
+		}
+		set.AddPrefix(r)
+	}
+	nets, err := set.IPSet()
+	if err != nil {
+		m.logf("proxy: unable to build the set of the Tailscale routes: %v", err)
+		return
+	}
+	m.tailscaleNets.Store(nets)
+}
+
+// intercept reports whether the packet should be forwarded through the
+// proxy, and does it.
+func (m *proxyManager) intercept(p *packet.Parsed) bool {
+	s := m.stack.Load()
+	if s == nil {
+		return false
+	}
+	dst := p.Dst.Addr()
+	if !dst.IsValid() {
+		return false
+	}
+	if dst.IsMulticast() || dst.IsLinkLocalUnicast() || dst.IsLinkLocalMulticast() {
+		// The link-local and the multicast traffic is not proxied.
+		return false
+	}
+	if nets := m.tailscaleNets.Load(); nets != nil && nets.Contains(dst) {
+		// The traffic to the Tailscale nodes goes through the tunnel.
+		return false
+	}
+	s.InjectPacket(p.Buffer(), p.IPVersion == 4)
+	return true
+}
+
+// updateStack starts or stops the local stack that forwards the traffic of
+// the device through the proxy.
+func (m *proxyManager) updateStack() {
+	cfg := m.current()
+	want := cfg.Enabled && cfg.RouteDeviceTraffic
+
+	if have := m.stack.Load() != nil; want == have {
+		return
+	}
+	if !want {
+		if s := m.stack.Swap(nil); s != nil {
+			s.Close()
+		}
+		return
+	}
+
+	s, err := proxytun.New(proxytun.Config{
+		Logf:        m.logf,
+		MTU:         defaultMTU,
+		Dial:        m.dialThroughProxy,
+		WritePacket: m.writePacket,
+	})
+	if err != nil {
+		m.logf("proxy: unable to start the local stack: %v", err)
+		return
+	}
+	m.stack.Store(s)
+	m.logf("proxy: the traffic of the device is routed through the proxy")
+}
+
+// routesDeviceTraffic reports whether the traffic of the device is routed
+// through the proxy.
+func (m *proxyManager) routesDeviceTraffic() bool {
+	cfg := m.current()
+	return cfg.Enabled && cfg.RouteDeviceTraffic
+}
+
+// dialThroughProxy connects to addr through the user's proxy.
+func (m *proxyManager) dialThroughProxy(ctx context.Context, network, addr string) (net.Conn, error) {
+	t := m.target()
+	if t == nil {
+		return nil, errors.New("proxy: no proxy is configured")
+	}
+	return t.Dial(ctx, &outboundDialer{m: m}, network, addr)
+}
+
+// writePacket writes a packet to the TUN device of the app.
+func (m *proxyManager) writePacket(pkt []byte) error {
+	m.mu.Lock()
+	devices := m.devices
+	m.mu.Unlock()
+	if devices == nil {
+		return errors.New("proxy: no TUN device")
+	}
+	_, err := devices.WriteToDevice([][]byte{pkt}, 0)
+	return err
 }
 
 // proxyFunc is the httpproxy function used by the app's HTTP clients, such

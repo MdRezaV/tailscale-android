@@ -22,6 +22,11 @@ data class ProxySettings(
     val enabled: Boolean = false,
     /** Whether the traffic carried by the Tailscale tunnel is also routed through the proxy. */
     val routeTailscaleTraffic: Boolean = false,
+    /**
+     * Whether the traffic of the device, that is the traffic of the other applications, is also
+     * routed through the proxy.
+     */
+    val routeDeviceTraffic: Boolean = false,
 )
 
 /** The supported proxy types. */

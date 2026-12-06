@@ -27,6 +27,10 @@ var (
 
 	// onShareFileHelper receives ShareFileHelper references when the app is initialized so that files can be received via Storage Access Framework
 	onShareFileHelper = make(chan ShareFileHelper, 1)
+
+	// onProxyReconfigure receives a notification that the proxy
+	// configuration changed, and that the VPN has to be set up again.
+	onProxyReconfigure = make(chan struct{}, 1)
 )
 
 // OnAndroidNetworkChanged receives the latest Android network configuration.

@@ -108,6 +108,10 @@ type backend struct {
 	netMon     *netmon.Monitor
 	vpnFacade  *VPNFacade
 
+	// proxyMgr is the manager of the user's proxy configuration, if the
+	// proxy is available.
+	proxyMgr *proxyManager
+
 	logIDPublic logid.PublicID
 	logger      *logtail.Logger
 
@@ -256,6 +260,15 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 				break
 			}
 			configErrs <- b.updateTUN(cfg.rcfg, cfg.dcfg)
+		case <-onProxyReconfigure:
+			// The proxy configuration changed, so the routes of the VPN
+			// changed too: set the VPN up again.
+			if vpnService.service == nil || cfg.rcfg == nil {
+				break
+			}
+			if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
+				a.closeVpnService(err, b)
+			}
 		case s := <-onVPNRequested:
 			if vpnService.service != nil && vpnService.service.ID() == s.ID() {
 				// Still the same VPN instance, do nothing
@@ -363,6 +376,7 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 		settings: settings,
 		appCtx:   appCtx,
 		bus:      sys.Bus.Get(),
+		proxyMgr: a.proxyMgr,
 	}
 
 	var logID logid.PrivateID
@@ -430,6 +444,13 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	ns.ProcessLocalIPs = false // let Android kernel handle it; VpnBuilder sets this up
 	ns.ProcessSubnets = true   // for Android-being-an-exit-node support
 	sys.NetstackRouter.Set(true)
+
+	// The local proxy stack intercepts the traffic of the device that is
+	// not routed through the Tailscale tunnel. The hook has to be
+	// installed after the netstack, which installs its own hook.
+	if a.proxyMgr != nil {
+		a.proxyMgr.setTUN(sys.Tun.Get(), b.devices)
+	}
 	if w, ok := sys.Tun.GetOK(); ok {
 		w.Start()
 	}
@@ -451,6 +472,15 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 			}
 			if err := lb.DebugBreakDERPConns(); err != nil {
 				log.Printf("proxy: unable to break the DERP connections after changing the proxy configuration: %v", err)
+			}
+		})
+		// The routes of the VPN depend on the proxy configuration, as
+		// the traffic of the device is routed through the TUN when it
+		// is proxied.
+		a.proxyMgr.setReconfigure(func() {
+			select {
+			case onProxyReconfigure <- struct{}{}:
+			default:
 			}
 		})
 	}

@@ -190,7 +190,7 @@
     <string name="proxy_settings">Proxy</string>
     <string name="proxy_settings_enabled">Using a proxy</string>
     <string name="proxy_settings_disabled">Not using a proxy</string>
-    <string name="proxy_settings_enabled_subtitle">Route the connections to the Tailscale servers through a proxy.</string>
+    <string name="proxy_settings_enabled_subtitle">Route the connections that Tailscale makes to its servers through a proxy.</string>
     <string name="proxy_settings_type">Proxy type</string>
     <string name="proxy_type_socks5">SOCKS5</string>
     <string name="proxy_type_http">HTTP</string>
@@ -199,9 +199,12 @@
     <string name="proxy_settings_username">Username (optional)</string>
     <string name="proxy_settings_password">Password (optional)</string>
     <string name="proxy_settings_route_tailscale_traffic">Route Tailscale traffic through the proxy</string>
-    <string name="proxy_settings_route_tailscale_traffic_subtitle">Relay the Tailscale traffic over the proxy, instead of connecting to the peers directly.</string>
+    <string name="proxy_settings_route_tailscale_traffic_subtitle">Relay the traffic to the other Tailscale nodes over the proxy, instead of connecting to them directly.</string>
+    <string name="proxy_settings_route_device_traffic">Route the traffic of the device through the proxy</string>
+    <string name="proxy_settings_route_device_traffic_subtitle">Send the traffic of the other applications of this device through the proxy. The traffic to the Tailscale nodes keeps going through Tailscale.</string>
     <string name="proxy_settings_save">Save</string>
     <string name="proxy_settings_test">Test the connection</string>
+    <string name="proxy_settings_note">The connections that Tailscale makes always go through the proxy when it is enabled. The traffic of the other apps of this device only goes through the proxy when the option above is turned on.</string>
 
     <!-- Strings for DNS settings -->
     <string name="dns_settings">DNS settings</string>

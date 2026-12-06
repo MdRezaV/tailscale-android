@@ -45,6 +45,8 @@ data class ProxySettingsUiState(
     val enabled: Boolean = false,
     /** Whether the Tailscale traffic is routed through the proxy. */
     val routeTailscaleTraffic: Boolean = false,
+    /** Whether the traffic of the device is routed through the proxy. */
+    val routeDeviceTraffic: Boolean = false,
 ) {
   /** Whether the settings are complete enough to be saved. */
   val isValid: Boolean
@@ -87,6 +89,7 @@ class ProxySettingsViewModel(
           password = password,
           enabled = enabled,
           routeTailscaleTraffic = routeTailscaleTraffic,
+          routeDeviceTraffic = routeDeviceTraffic,
       )
 
   fun setType(type: String) {
@@ -117,6 +120,10 @@ class ProxySettingsViewModel(
     _uiState.update { it.copy(routeTailscaleTraffic = route) }
   }
 
+  fun setRouteDeviceTraffic(route: Boolean) {
+    _uiState.update { it.copy(routeDeviceTraffic = route) }
+  }
+
   /** Saves the settings in the app, calling the callback with the result. */
   fun save(callback: (Result<ProxySettings>) -> Unit) {
     val state = _uiState.value
@@ -133,6 +140,7 @@ class ProxySettingsViewModel(
             password = state.password,
             enabled = state.enabled,
             routeTailscaleTraffic = state.routeTailscaleTraffic,
+            routeDeviceTraffic = state.routeDeviceTraffic,
         )
     dataSource.save(viewModelScope, settings) { result ->
       result

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/netip"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -20,6 +21,16 @@ import (
 	"tailscale.com/util/dnsname"
 	"tailscale.com/wgengine/router"
 )
+
+// hasDefaultRoute reports whether the routes contain a default route.
+func hasDefaultRoute(routes []netip.Prefix) bool {
+	for _, r := range routes {
+		if r.Bits() == 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // errVPNNotPrepared is used when VPNService.Builder.establish returns
 // null, either because the VPNService is not yet prepared or because
@@ -133,9 +144,25 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 		useExclude = true
 	}
 
+	// The routes that are routed through the Tailscale tunnel.
+	tailscaleRoutes := rcfg.Routes
+	if b.proxyMgr != nil {
+		// The traffic that is not routed through the Tailscale tunnel is
+		// forwarded through the proxy by the local proxy stack. It has to
+		// reach the app first, so the default route is added to the
+		// routes of the VPN.
+		b.proxyMgr.setRoutes(tailscaleRoutes)
+		if b.proxyMgr.routesDeviceTraffic() && !hasDefaultRoute(tailscaleRoutes) {
+			tailscaleRoutes = append(slices.Clone(tailscaleRoutes),
+				netip.PrefixFrom(netip.IPv4Unspecified(), 0),
+				netip.PrefixFrom(netip.IPv6Unspecified(), 0),
+			)
+		}
+	}
+
 	if useExclude {
 		// For API 33+, use ExcludeRoute for LocalRoutes and AddRoute for Routes.
-		for _, route := range rcfg.Routes {
+		for _, route := range tailscaleRoutes {
 			// Normalize route address; Builder.addRoute does not accept non-zero masked bits.
 			route = route.Masked()
 			if err := builder.AddRoute(route.Addr().String(), int32(route.Bits())); err != nil {
@@ -154,10 +181,10 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 			}
 		}
 
-		b.logger.Logf("updateTUN: added %d routes (exclude-mode), localRoutes=%d", len(rcfg.Routes), len(rcfg.LocalRoutes))
+		b.logger.Logf("updateTUN: added %d routes (exclude-mode), localRoutes=%d", len(tailscaleRoutes), len(rcfg.LocalRoutes))
 	} else {
 		// Older APIs: compute allowed-minus-disallowed prefixes and AddRoute them.
-		prefixesV4, prefixesV6, err := rangescalc.Calculate(rcfg.Routes, rcfg.LocalRoutes)
+		prefixesV4, prefixesV6, err := rangescalc.Calculate(tailscaleRoutes, rcfg.LocalRoutes)
 		if err != nil {
 			b.logger.Logf("updateTUN: route calculation error: %v", err)
 			return err

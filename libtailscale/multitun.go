@@ -372,6 +372,30 @@ func (d *multiTUN) Write(data [][]byte, offset int) (int, error) {
 	}
 }
 
+// WriteToDevice writes the packets directly to the underlying device,
+// bypassing the WireGuard tunnel.
+//
+// It is used by the local proxy stack to send the packets of the proxied
+// connections back to the device.
+func (d *multiTUN) WriteToDevice(data [][]byte, offset int) (int, error) {
+	r := make(chan ioReply)
+	select {
+	case d.writes <- writeRequest{
+		data:   data,
+		offset: offset,
+		reply:  r,
+	}:
+		rep := <-r
+		return rep.count, rep.err
+	case <-d.downCh.Load():
+		// The tunnel is down, drop the packet silently.
+		return 0, nil
+	case <-d.close:
+		// Return immediately if the multiTUN device is closed.
+		return 0, os.ErrClosed
+	}
+}
+
 func (d *multiTUN) MTU() (int, error) {
 	r := make(chan mtuReply)
 	d.mtus <- r

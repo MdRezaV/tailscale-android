@@ -69,6 +69,7 @@ fun ProxySettingsView(
       onPasswordChange = proxySettingsViewModel::setPassword,
       onEnabledChange = proxySettingsViewModel::setEnabled,
       onRouteTailscaleTrafficChange = proxySettingsViewModel::setRouteTailscaleTraffic,
+      onRouteDeviceTrafficChange = proxySettingsViewModel::setRouteDeviceTraffic,
       onSave = { proxySettingsViewModel.save {} },
       onTest = { proxySettingsViewModel.testConnection() },
       backToSettings = backToSettings,
@@ -113,6 +114,7 @@ private fun ProxySettingsScreen(
     onPasswordChange: (String) -> Unit,
     onEnabledChange: (Boolean) -> Unit,
     onRouteTailscaleTrafficChange: (Boolean) -> Unit,
+    onRouteDeviceTrafficChange: (Boolean) -> Unit,
     onSave: () -> Unit,
     onTest: () -> Unit,
     backToSettings: () -> Unit,
@@ -197,6 +199,26 @@ private fun ProxySettingsScreen(
             subtitle = stringResource(R.string.proxy_settings_route_tailscale_traffic_subtitle),
             isOn = state.routeTailscaleTraffic,
             onToggle = onRouteTailscaleTrafficChange,
+        )
+
+        Lists.ItemDivider()
+        ListItemSwitch(
+            R.string.proxy_settings_route_device_traffic,
+            subtitle = stringResource(R.string.proxy_settings_route_device_traffic_subtitle),
+            isOn = state.routeDeviceTraffic,
+            onToggle = onRouteDeviceTrafficChange,
+        )
+
+        Lists.ItemDivider()
+        ListItem(
+            colors = MaterialTheme.colorScheme.listItem,
+            headlineContent = {
+              Text(
+                  stringResource(R.string.proxy_settings_note),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            },
         )
 
         Lists.ItemDivider()
@@ -316,6 +338,7 @@ private fun ProxySettingsPreview() {
                 username = "user",
                 enabled = true,
                 routeTailscaleTraffic = true,
+                routeDeviceTraffic = false,
             ),
         isTesting = false,
         onTypeChange = {},
@@ -325,6 +348,7 @@ private fun ProxySettingsPreview() {
         onPasswordChange = {},
         onEnabledChange = {},
         onRouteTailscaleTrafficChange = {},
+        onRouteDeviceTrafficChange = {},
         onSave = {},
         onTest = {},
         backToSettings = {},
