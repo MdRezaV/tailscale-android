@@ -42,8 +42,6 @@ env:
   #   http://127.0.0.1:10808
   HTTP_PROXY: ${{ vars.HTTP_PROXY }}
   HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
-  http_proxy: ${{ vars.HTTP_PROXY }}
-  https_proxy: ${{ vars.HTTPS_PROXY }}
 
 jobs:
   release:
@@ -163,8 +161,6 @@ jobs:
             echo "The release creation failed with a 403 error, retrying through the proxy"
             export HTTP_PROXY="http://127.0.0.1:10808"
             export HTTPS_PROXY="http://127.0.0.1:10808"
-            export http_proxy="$HTTP_PROXY"
-            export https_proxy="$HTTPS_PROXY"
             create_release
           else
             cat "$log"
