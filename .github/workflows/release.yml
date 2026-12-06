@@ -36,13 +36,6 @@ concurrency:
   group: android-release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  # Optional proxy used for the API calls and for the downloads. Set the
-  # HTTP_PROXY repository variable to enable it, for example:
-  #   http://127.0.0.1:10808
-  HTTP_PROXY: ${{ vars.HTTP_PROXY }}
-  HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
-
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -155,13 +148,6 @@ jobs:
             # The release is already there, replace its assets.
             cat "$log"
             upload_assets
-          elif grep -q "403" "$log"; then
-            # The API refused the request, retry it through the proxy.
-            cat "$log"
-            echo "The release creation failed with a 403 error, retrying through the proxy"
-            export HTTP_PROXY="http://127.0.0.1:10808"
-            export HTTPS_PROXY="http://127.0.0.1:10808"
-            create_release
           else
             cat "$log"
             exit 1
