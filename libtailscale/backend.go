@@ -385,6 +385,17 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	b.netMon = netMon
 	b.setupLogs(dataDir, logID, logf, sys.HealthTracker.Get(), a.isClientLoggingEnabled())
 	dialer := new(tsdial.Dialer)
+
+	// The user's proxy configuration, if any, is applied to the
+	// connections made by the app. It must be set up before the engine is
+	// created, as the engine starts making connections right away.
+	proxyMgr, err := newProxyManager(logf, b.netMon, a.store)
+	if err != nil {
+		log.Printf("runBackend: unable to set up the proxy: %v", err)
+	} else {
+		dialer.SetSystemDialer(proxyMgr.systemDial)
+	}
+
 	vf := &VPNFacade{
 		SetBoth:           b.setCfg,
 		GetBaseConfigFunc: b.getDNSBaseConfig,
@@ -403,7 +414,6 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 		Metrics:        sys.UserMetricsRegistry(),
 		DriveForLocal:  driveimpl.NewFileSystemForLocal(logf),
 		EventBus:       sys.Bus.Get(),
-		ExtraRootCAs:   sys.ExtraRootCAs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runBackend: NewUserspaceEngine: %v", err)
@@ -429,6 +439,15 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	if err != nil {
 		engine.Close()
 		return nil, fmt.Errorf("runBackend: NewLocalBackend: %v", err)
+	}
+	if proxyMgr != nil {
+		// Re-establish the app's connections when the proxy
+		// configuration changes.
+		proxyMgr.setRebind(func() {
+			if err := lb.DebugRebind(); err != nil {
+				log.Printf("proxy: unable to rebind after changing the proxy configuration: %v", err)
+			}
+		})
 	}
 	if err := ns.Start(lb); err != nil {
 		return nil, fmt.Errorf("startNetstack: %w", err)

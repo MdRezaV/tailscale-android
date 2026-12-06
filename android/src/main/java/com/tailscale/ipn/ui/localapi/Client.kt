@@ -12,6 +12,7 @@ import com.tailscale.ipn.ui.model.FavoritesRequest
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnLocal
 import com.tailscale.ipn.ui.model.IpnState
+import com.tailscale.ipn.ui.model.ProxySettings
 import com.tailscale.ipn.ui.model.StableNodeID
 import com.tailscale.ipn.ui.model.Tailcfg
 import com.tailscale.ipn.ui.util.InputStreamAdapter
@@ -53,6 +54,7 @@ private object Endpoint {
   const val TAILFS_SERVER_ADDRESS = "tailfs/fileserver-address"
   const val ENABLE_EXIT_NODE = "set-use-exit-node-enabled"
   const val FAVORITES = "pins"
+  const val PROXY_SETTINGS = "proxy-settings"
 }
 
 typealias StatusResponseHandler = (Result<IpnState.Status>) -> Unit
@@ -209,6 +211,20 @@ class Client(
   fun setFavorites(favorites: FavoritesRequest, responseHandler: (Result<Favorites>) -> Unit) {
     val body = Json.encodeToString(favorites).toByteArray()
     return post(Endpoint.FAVORITES, body, responseHandler = responseHandler)
+  }
+
+  // Proxy settings
+
+  fun proxySettings(responseHandler: (Result<ProxySettings>) -> Unit) {
+    get(Endpoint.PROXY_SETTINGS, responseHandler = responseHandler)
+  }
+
+  fun setProxySettings(
+      settings: ProxySettings,
+      responseHandler: (Result<ProxySettings>) -> Unit,
+  ) {
+    val body = Json.encodeToString(settings).toByteArray()
+    return post(Endpoint.PROXY_SETTINGS, body, responseHandler = responseHandler)
   }
 
   private inline fun <reified T> get(

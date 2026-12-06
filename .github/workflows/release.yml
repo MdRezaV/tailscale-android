@@ -1,0 +1,158 @@
+name: Android Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release. Defaults to a tag built from the current commit."
+        required: false
+        type: string
+      title:
+        description: "Title of the release. Defaults to the tag."
+        required: false
+        type: string
+      draft:
+        description: "Create the release as a draft."
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark the release as a prerelease."
+        required: false
+        default: false
+        type: boolean
+      notes:
+        description: "Release notes. Defaults to the list of the commits since the last tag."
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Optional proxy used for the API calls and for the downloads. Set the
+  # HTTP_PROXY repository variable to enable it, for example:
+  #   http://127.0.0.1:10808
+  HTTP_PROXY: ${{ vars.HTTP_PROXY }}
+  HTTPS_PROXY: ${{ vars.HTTPS_PROXY }}
+  http_proxy: ${{ vars.HTTP_PROXY }}
+  https_proxy: ${{ vars.HTTPS_PROXY }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: Switch to Java 21
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Determine the release version
+        id: version
+        run: |
+          set -eu
+          if [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            tag="${GITHUB_REF#refs/tags/}"
+          else
+            tag="v$(git rev-parse --short HEAD)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building the release $tag"
+
+      - name: Build the debug APK
+        run: make tailscale-debug.apk
+
+      - name: Build the signed release bundle
+        id: bundle
+        if: ${{ secrets.JKS_PASSWORD != '' }}
+        env:
+          JKS_PASSWORD: ${{ secrets.JKS_PASSWORD }}
+        run: |
+          set -eu
+          export JKS_PATH="${{ secrets.JKS_PATH }}"
+          if [ -z "$JKS_PATH" ] || [ ! -f "$JKS_PATH" ]; then
+            echo "JKS_PATH is not set or does not point to a file, skipping the release bundle"
+            exit 0
+          fi
+          make release
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Collect the release notes
+        id: notes
+        run: |
+          set -eu
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          if [ -n "${{ inputs.notes }}" ]; then
+            printf '%s\n' "${{ inputs.notes }}" > "$notes_file"
+          else
+            previous=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            if [ -n "$previous" ]; then
+              git log --pretty="- %s (%h)" "$previous"..HEAD > "$notes_file"
+            else
+              git log --pretty="- %s (%h)" -n 50 > "$notes_file"
+            fi
+          fi
+          echo "notes_file=$notes_file" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TITLE: ${{ inputs.title || steps.version.outputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+        run: |
+          set -u
+          assets=(tailscale-debug.apk)
+          if [ -f tailscale-release.aab ]; then
+            assets+=(tailscale-release.aab)
+          fi
+
+          create_release() {
+            local args=(release create "$TAG" "${assets[@]}"
+              --repo "$GITHUB_REPOSITORY"
+              --title "$TITLE"
+              --notes-file "$NOTES_FILE")
+            if [ "$DRAFT" = "true" ]; then
+              args+=(--draft)
+            fi
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          }
+
+          if ! create_release 2>&1 | tee "$RUNNER_TEMP/gh-release.log"; then
+            if grep -q "403" "$RUNNER_TEMP/gh-release.log"; then
+              echo "The release creation failed with a 403 error, retrying through the proxy"
+              export HTTP_PROXY="http://127.0.0.1:10808"
+              export HTTPS_PROXY="http://127.0.0.1:10808"
+              export http_proxy="$HTTP_PROXY"
+              export https_proxy="$HTTPS_PROXY"
+              create_release
+            else
+              exit 1
+            fi
+          fi

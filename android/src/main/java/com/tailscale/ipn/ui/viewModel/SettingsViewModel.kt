@@ -18,6 +18,7 @@ data class SettingsNav(
     val onNavigateToBugReport: () -> Unit,
     val onNavigateToAbout: () -> Unit,
     val onNavigateToDNSSettings: () -> Unit,
+    val onNavigateToProxySettings: () -> Unit,
     val onNavigateToSplitTunneling: () -> Unit,
     val onNavigateToTailnetLock: () -> Unit,
     val onNavigateToSubnetRouting: () -> Unit,
@@ -71,11 +72,19 @@ class SettingsViewModel(
   private val _isClientRemoteLoggingEnabled = MutableStateFlow(true)
   val isClientRemoteLoggingEnabled: StateFlow<Boolean> = _isClientRemoteLoggingEnabled.asStateFlow()
 
+  // True if the proxy is enabled. nil if not yet known.
+  private val _proxyEnabled = MutableStateFlow<Boolean?>(null)
+  val proxyEnabled: StateFlow<Boolean?> = _proxyEnabled.asStateFlow()
+
   init {
     _isClientRemoteLoggingEnabled.value = dataSource.isClientLoggingEnabled()
 
     dataSource.tailnetLockStatus(viewModelScope) { result ->
       result.onSuccess { status -> _tailNetLockEnabled.value = status.Enabled }
+    }
+
+    dataSource.proxySettings(viewModelScope) { result ->
+      result.onSuccess { settings -> _proxyEnabled.value = settings.enabled }
     }
   }
 

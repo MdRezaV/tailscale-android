@@ -8,6 +8,7 @@ import com.tailscale.ipn.ui.localapi.Client
 import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.model.IpnState
 import com.tailscale.ipn.ui.model.Netmap
+import com.tailscale.ipn.ui.model.ProxySettings
 import com.tailscale.ipn.ui.notifier.Notifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,9 @@ interface SettingsDataSource {
   fun isClientLoggingEnabled(): Boolean
 
   fun setClientLoggingEnabled(enabled: Boolean)
+
+  /** Loads the proxy settings configured in the app. */
+  fun proxySettings(scope: CoroutineScope, callback: (Result<ProxySettings>) -> Unit)
 }
 
 class SettingsDataSourceImpl : SettingsDataSource {
@@ -41,5 +45,9 @@ class SettingsDataSourceImpl : SettingsDataSource {
 
   override fun setClientLoggingEnabled(enabled: Boolean) {
     App.get().updateIsClientLoggingEnabled(enabled)
+  }
+
+  override fun proxySettings(scope: CoroutineScope, callback: (Result<ProxySettings>) -> Unit) {
+    Client(scope).proxySettings(callback)
   }
 }

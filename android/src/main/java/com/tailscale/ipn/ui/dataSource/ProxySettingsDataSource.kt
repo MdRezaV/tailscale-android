@@ -1,0 +1,49 @@
+// Copyright (c) Tailscale Inc & AUTHORS
+// SPDX-License-Identifier: BSD-3-Clause
+
+package com.tailscale.ipn.ui.dataSource
+
+import com.tailscale.ipn.ui.localapi.Client
+import com.tailscale.ipn.ui.model.ProxySettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+interface ProxySettingsDataSource {
+  /** The proxy settings currently configured, or null if they are not known. */
+  val proxySettings: StateFlow<ProxySettings?>
+
+  /** Loads the proxy settings configured in the app. */
+  fun load(scope: CoroutineScope, callback: (Result<ProxySettings>) -> Unit)
+
+  /** Saves the given proxy settings in the app. */
+  fun save(
+      scope: CoroutineScope,
+      settings: ProxySettings,
+      callback: (Result<ProxySettings>) -> Unit,
+  )
+}
+
+class ProxySettingsDataSourceImpl : ProxySettingsDataSource {
+  private val _proxySettings = MutableStateFlow<ProxySettings?>(null)
+  override val proxySettings: StateFlow<ProxySettings?> = _proxySettings.asStateFlow()
+
+  override fun load(scope: CoroutineScope, callback: (Result<ProxySettings>) -> Unit) {
+    Client(scope).proxySettings { result ->
+      result.onSuccess { _proxySettings.value = it }
+      callback(result)
+    }
+  }
+
+  override fun save(
+      scope: CoroutineScope,
+      settings: ProxySettings,
+      callback: (Result<ProxySettings>) -> Unit,
+  ) {
+    Client(scope).setProxySettings(settings) { result ->
+      result.onSuccess { _proxySettings.value = it }
+      callback(result)
+    }
+  }
+}

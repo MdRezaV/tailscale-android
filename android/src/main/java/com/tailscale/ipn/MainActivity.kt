@@ -64,6 +64,7 @@ import com.tailscale.ipn.ui.dataSource.HealthDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.LoginActionsDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.LoginQRDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.PeerDetailsDataSourceImpl
+import com.tailscale.ipn.ui.dataSource.ProxySettingsDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.RunExitNodeDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.SettingsDataSourceImpl
 import com.tailscale.ipn.ui.dataSource.SubnetRoutingDataSourceImpl
@@ -87,6 +88,7 @@ import com.tailscale.ipn.ui.navigation.MullvadRoute
 import com.tailscale.ipn.ui.navigation.NotificationsRoute
 import com.tailscale.ipn.ui.navigation.PeerDetailsRoute
 import com.tailscale.ipn.ui.navigation.PermissionsRoute
+import com.tailscale.ipn.ui.navigation.ProxySettingsRoute
 import com.tailscale.ipn.ui.navigation.RunExitNodeRoute
 import com.tailscale.ipn.ui.navigation.SearchRoute
 import com.tailscale.ipn.ui.navigation.SettingsRoute
@@ -121,6 +123,7 @@ import com.tailscale.ipn.ui.view.NotificationsView
 import com.tailscale.ipn.ui.view.PeerDetailsView
 import com.tailscale.ipn.ui.view.PermissionsView
 import com.tailscale.ipn.ui.view.PrimaryActionButton
+import com.tailscale.ipn.ui.view.ProxySettingsView
 import com.tailscale.ipn.ui.view.RunExitNodeView
 import com.tailscale.ipn.ui.view.SearchView
 import com.tailscale.ipn.ui.view.SettingsView
@@ -377,6 +380,7 @@ class MainActivity : ComponentActivity() {
                       onNavigateToBugReport = { navController.navigate(BugReportRoute) },
                       onNavigateToAbout = { navController.navigate(AboutRoute) },
                       onNavigateToDNSSettings = { navController.navigate(DNSSettingsRoute) },
+                      onNavigateToProxySettings = { navController.navigate(ProxySettingsRoute) },
                       onNavigateToSplitTunneling = { navController.navigate(SplitTunnelingRoute) },
                       onNavigateToTailnetLock = { navController.navigate(TailnetLockRoute) },
                       onNavigateToSubnetRouting = { navController.navigate(SubnetRoutingRoute) },
@@ -492,6 +496,13 @@ class MainActivity : ComponentActivity() {
               composable<DNSSettingsRoute> {
                 val dataSource = remember { DNSSettingsDataSourceImpl() }
                 DNSSettingsView(
+                    backToSettings = backTo<SettingsRoute>(),
+                    dataSource = dataSource,
+                )
+              }
+              composable<ProxySettingsRoute> {
+                val dataSource = remember { ProxySettingsDataSourceImpl() }
+                ProxySettingsView(
                     backToSettings = backTo<SettingsRoute>(),
                     dataSource = dataSource,
                 )

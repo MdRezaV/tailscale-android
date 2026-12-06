@@ -29,6 +29,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object DNSSettingsRoute
 
+@Serializable data object ProxySettingsRoute
+
 @Serializable data object SplitTunnelingRoute
 
 @Serializable data object TailnetLockRoute

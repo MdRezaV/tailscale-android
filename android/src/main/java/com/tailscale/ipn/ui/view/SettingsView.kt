@@ -69,6 +69,7 @@ fun SettingsView(
   val corpDNSEnabled by settingsViewModel.corpDNSEnabled.collectAsStateWithLifecycle()
   val isClientRemoteLoggingEnabled by
       settingsViewModel.isClientRemoteLoggingEnabled.collectAsStateWithLifecycle()
+  val proxyEnabled by settingsViewModel.proxyEnabled.collectAsStateWithLifecycle()
   val isVPNPrepared by appViewModel.vpnPrepared.collectAsStateWithLifecycle()
   val showTailnetLock by MDMSettings.manageTailnetLock.flow.collectAsStateWithLifecycle()
   val useTailscaleSubnets by MDMSettings.useTailscaleSubnets.flow.collectAsStateWithLifecycle()
@@ -87,6 +88,7 @@ fun SettingsView(
               showTailnetLock = showTailnetLock.value == ShowHide.Show,
               showSubnetRouting = useTailscaleSubnets.value == AlwaysNeverUserDecides.UserDecides,
               isClientRemoteLoggingEnabled = isClientRemoteLoggingEnabled,
+              proxyEnabled = proxyEnabled,
               isMDMConfigured = MDMSettings.isMDMConfigured,
               isDebugBuild = BuildConfig.DEBUG,
               appVersion = AppVersion.Short(),
@@ -155,6 +157,7 @@ private data class SettingsUIState(
     val showTailnetLock: Boolean,
     val showSubnetRouting: Boolean,
     val isClientRemoteLoggingEnabled: Boolean,
+    val proxyEnabled: Boolean?,
     val isMDMConfigured: Boolean,
     val isDebugBuild: Boolean,
     val appVersion: String,
@@ -210,6 +213,18 @@ private fun SettingsScreen(
           R.string.split_tunneling,
           subtitle = stringResource(R.string.filter_apps_allowed_to_access_tailscale),
           onClick = nav.onNavigateToSplitTunneling,
+      )
+
+      Lists.ItemDivider()
+      ListItemText(
+          R.string.proxy_settings,
+          subtitle =
+              state.proxyEnabled?.let {
+                stringResource(
+                    if (it) R.string.proxy_settings_enabled else R.string.proxy_settings_disabled
+                )
+              } ?: stringResource(R.string.proxy_settings_disabled),
+          onClick = nav.onNavigateToProxySettings,
       )
 
       if (state.showTailnetLock) {
@@ -296,6 +311,7 @@ private fun SettingsPreview() {
                 showTailnetLock = true,
                 showSubnetRouting = true,
                 isClientRemoteLoggingEnabled = true,
+                proxyEnabled = false,
                 isMDMConfigured = true,
                 isDebugBuild = true,
                 appVersion = "1.104.0",
@@ -305,6 +321,7 @@ private fun SettingsPreview() {
                 onNavigateToBugReport = {},
                 onNavigateToAbout = {},
                 onNavigateToDNSSettings = {},
+                onNavigateToProxySettings = {},
                 onNavigateToSplitTunneling = {},
                 onNavigateToTailnetLock = {},
                 onNavigateToSubnetRouting = {},

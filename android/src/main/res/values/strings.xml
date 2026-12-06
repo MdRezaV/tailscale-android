@@ -186,6 +186,22 @@
     <string name="bug_report_id">Bug report ID</string>
     <string name="learn_more">Learn more</string>
 
+    <!-- Strings for the proxy settings -->
+    <string name="proxy_settings">Proxy</string>
+    <string name="proxy_settings_enabled">Using a proxy</string>
+    <string name="proxy_settings_disabled">Not using a proxy</string>
+    <string name="proxy_settings_enabled_subtitle">Route the connections to the Tailscale servers through a proxy.</string>
+    <string name="proxy_settings_type">Proxy type</string>
+    <string name="proxy_type_socks5">SOCKS5</string>
+    <string name="proxy_type_http">HTTP</string>
+    <string name="proxy_settings_host">Host or IP address</string>
+    <string name="proxy_settings_port">Port</string>
+    <string name="proxy_settings_username">Username (optional)</string>
+    <string name="proxy_settings_password">Password (optional)</string>
+    <string name="proxy_settings_route_tailscale_traffic">Route Tailscale traffic through the proxy</string>
+    <string name="proxy_settings_route_tailscale_traffic_subtitle">Relay the Tailscale traffic over the proxy, instead of connecting to the peers directly.</string>
+    <string name="proxy_settings_save">Save</string>
+
     <!-- Strings for DNS settings -->
     <string name="dns_settings">DNS settings</string>
     <string name="using_tailscale_dns">Using Tailscale DNS</string>
