@@ -45,6 +45,15 @@ func newApp(dataDir, directFileRoot string, hardwareAttestationPref bool, appCtx
 	netmon.RegisterInterfaceGetter(a.getInterfaces)
 	rsop.RegisterStore("DeviceHandler", setting.DeviceScope, a.policyStore)
 
+	// Set up the user's proxy configuration as early as possible, so that
+	// all the connections made by the app go through it.
+	proxyMgr, err := newProxyManager(logger.Logf(log.Printf), a.store)
+	if err != nil {
+		log.Printf("unable to set up the proxy: %v", err)
+	} else {
+		a.proxyMgr = proxyMgr
+	}
+
 	hwAttestEnabled := appCtx.HardwareAttestationKeySupported() && hardwareAttestationPref
 	if hwAttestEnabled {
 		key.RegisterHardwareAttestationKeyFns(

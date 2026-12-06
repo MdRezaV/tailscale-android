@@ -62,6 +62,12 @@ class ProxySettingsViewModel(
   private val _errorMessage = MutableStateFlow<String?>(null)
   val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+  private val _statusMessage = MutableStateFlow<String?>(null)
+  val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+  private val _isTesting = MutableStateFlow(false)
+  val isTesting: StateFlow<Boolean> = _isTesting.asStateFlow()
+
   init {
     dataSource.load(viewModelScope) { result ->
       result
@@ -130,7 +136,10 @@ class ProxySettingsViewModel(
         )
     dataSource.save(viewModelScope, settings) { result ->
       result
-          .onSuccess { _uiState.value = it.toUiState() }
+          .onSuccess {
+            _uiState.value = it.toUiState()
+            _statusMessage.value = "The proxy settings were saved."
+          }
           .onFailure {
             TSLog.w(TAG, "Failed to save the proxy settings: $it")
             _errorMessage.value = it.message
@@ -139,7 +148,29 @@ class ProxySettingsViewModel(
     }
   }
 
+  /** Checks that the configured proxy can reach the Tailscale servers. */
+  fun testConnection() {
+    if (_uiState.value.enabled && !_uiState.value.isValid) {
+      _errorMessage.value = "The proxy settings are not valid."
+      return
+    }
+    _isTesting.value = true
+    dataSource.test(viewModelScope) { result ->
+      _isTesting.value = false
+      result
+          .onSuccess { _statusMessage.value = "The proxy works." }
+          .onFailure {
+            TSLog.w(TAG, "The proxy test failed: $it")
+            _errorMessage.value = it.message
+          }
+    }
+  }
+
   fun clearError() {
     _errorMessage.value = null
+  }
+
+  fun clearStatus() {
+    _statusMessage.value = null
   }
 }

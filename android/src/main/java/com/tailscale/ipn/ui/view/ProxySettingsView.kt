@@ -56,9 +56,12 @@ fun ProxySettingsView(
   val proxySettingsViewModel: ProxySettingsViewModel = viewModel(factory = factory)
   val state by proxySettingsViewModel.uiState.collectAsStateWithLifecycle()
   val errorMessage by proxySettingsViewModel.errorMessage.collectAsStateWithLifecycle()
+  val statusMessage by proxySettingsViewModel.statusMessage.collectAsStateWithLifecycle()
+  val isTesting by proxySettingsViewModel.isTesting.collectAsStateWithLifecycle()
 
   ProxySettingsScreen(
       state = state,
+      isTesting = isTesting,
       onTypeChange = proxySettingsViewModel::setType,
       onHostChange = proxySettingsViewModel::setHost,
       onPortChange = proxySettingsViewModel::setPort,
@@ -67,6 +70,7 @@ fun ProxySettingsView(
       onEnabledChange = proxySettingsViewModel::setEnabled,
       onRouteTailscaleTrafficChange = proxySettingsViewModel::setRouteTailscaleTraffic,
       onSave = { proxySettingsViewModel.save {} },
+      onTest = { proxySettingsViewModel.testConnection() },
       backToSettings = backToSettings,
       isTv = AndroidTVUtil.isAndroidTV(),
   )
@@ -83,11 +87,25 @@ fun ProxySettingsView(
         },
     )
   }
+
+  statusMessage?.let {
+    AlertDialog(
+        onDismissRequest = { proxySettingsViewModel.clearStatus() },
+        title = { Text(stringResource(R.string.proxy_settings)) },
+        text = { Text(it) },
+        confirmButton = {
+          TextButton(onClick = { proxySettingsViewModel.clearStatus() }) {
+            Text(stringResource(R.string.ok))
+          }
+        },
+    )
+  }
 }
 
 @Composable
 private fun ProxySettingsScreen(
     state: ProxySettingsUiState,
+    isTesting: Boolean,
     onTypeChange: (String) -> Unit,
     onHostChange: (String) -> Unit,
     onPortChange: (String) -> Unit,
@@ -96,6 +114,7 @@ private fun ProxySettingsScreen(
     onEnabledChange: (Boolean) -> Unit,
     onRouteTailscaleTrafficChange: (Boolean) -> Unit,
     onSave: () -> Unit,
+    onTest: () -> Unit,
     backToSettings: () -> Unit,
     isTv: Boolean,
 ) {
@@ -193,6 +212,20 @@ private fun ProxySettingsScreen(
               }
             },
         )
+
+        Lists.ItemDivider()
+        ListItem(
+            colors = MaterialTheme.colorScheme.listItem,
+            headlineContent = {
+              Button(
+                  modifier = Modifier.fillMaxWidth(),
+                  onClick = onTest,
+                  enabled = !isTesting,
+              ) {
+                Text(stringResource(R.string.proxy_settings_test))
+              }
+            },
+        )
       }
     }
   }
@@ -284,6 +317,7 @@ private fun ProxySettingsPreview() {
                 enabled = true,
                 routeTailscaleTraffic = true,
             ),
+        isTesting = false,
         onTypeChange = {},
         onHostChange = {},
         onPortChange = {},
@@ -292,6 +326,7 @@ private fun ProxySettingsPreview() {
         onEnabledChange = {},
         onRouteTailscaleTrafficChange = {},
         onSave = {},
+        onTest = {},
         backToSettings = {},
         isTv = false,
     )

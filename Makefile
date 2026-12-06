@@ -49,6 +49,7 @@ endif
 ANDROID_BUILD_TOOLS_VERSION := $(shell grep '^androidBuildToolsVersion=' android/gradle.properties | cut -d'=' -f2)
 
 DEBUG_APK := tailscale-debug.apk
+RELEASE_APK := tailscale-release.apk
 RELEASE_AAB := tailscale-release.aab
 RELEASE_TV_AAB := tailscale-tv-release.aab
 
@@ -101,6 +102,9 @@ ifeq ($(ANDROID_SDK_ROOT),)
     endif
 endif
 export ANDROID_HOME ?= $(ANDROID_SDK_ROOT)
+
+# apksigner is used to sign the release APK.
+APKSIGNER := $(ANDROID_HOME)/build-tools/$(ANDROID_BUILD_TOOLS_VERSION)/apksigner
 
 # Auto-select an NDK from ANDROID_HOME (choose highest version available)
 NDK_ROOT ?= $(shell ls -1d $(ANDROID_HOME)/ndk/* 2>/dev/null | sort -V | tail -n 1)
@@ -179,6 +183,14 @@ $(DEBUG_APK): libtailscale debug-symbols version gradle-dependencies build-unstr
 release: jarsign-env $(RELEASE_AAB)
 	@jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore $(JKS_PATH) -storepass $(JKS_PASSWORD) $(RELEASE_AAB) tailscale
 
+# Builds the release APK and signs it.
+.PHONY: release-apk
+release-apk: jarsign-env $(RELEASE_APK)
+	@$(APKSIGNER) sign --ks $(JKS_PATH) --ks-pass pass:$(JKS_PASSWORD) --key-pass pass:$(JKS_PASSWORD) --out $(RELEASE_APK).signed $(RELEASE_APK)
+	@mv $(RELEASE_APK).signed $(RELEASE_APK)
+	@rm -f $(RELEASE_APK).idsig
+	@$(APKSIGNER) verify --print-certs $(RELEASE_APK)
+
 # Builds the release AAB and signs it (androidTV variant)
 .PHONY: release-tv
 release-tv: jarsign-env $(RELEASE_TV_AAB)
@@ -192,6 +204,12 @@ $(RELEASE_AAB): version gradle-dependencies
 	@echo "Building release AAB"
 	(cd android && ./gradlew test bundleRelease -PVERSION_CODE_BASE=$(VERSION_CODE_BASE))
 	install -C ./android/build/outputs/bundle/release/android-release.aab $@
+
+# Builds the release APK. It is signed by the "release-apk" target.
+$(RELEASE_APK): version gradle-dependencies
+	@echo "Building the release APK"
+	(cd android && ./gradlew assembleRelease -PVERSION_CODE_BASE=$(VERSION_CODE_BASE))
+	install -C ./android/build/outputs/apk/release/android-release-unsigned.apk $@
 
 # PLATFORM=tv signals to Gradle that we should build for AndroidTV. Gradle
 # reserves the last digit of VERSION_CODE_BASE for the platform, so phone/tablet

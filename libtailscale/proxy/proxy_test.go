@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"tailscale.com/net/netmon"
 	"tailscale.com/types/logger"
 )
 
@@ -257,7 +256,7 @@ func TestBridge(t *testing.T) {
 				}
 				up := startFakeProxy(t, typ, username, password)
 
-				bridge, err := NewBridge(logger.Discard, netmon.NewStatic())
+				bridge, err := NewBridge(logger.Discard, &net.Dialer{})
 				if err != nil {
 					t.Fatalf("NewBridge: %v", err)
 				}
@@ -308,7 +307,7 @@ func TestBridge(t *testing.T) {
 // TestBridgeNoTarget checks that the bridge rejects the connections when no
 // proxy is configured.
 func TestBridgeNoTarget(t *testing.T) {
-	bridge, err := NewBridge(logger.Discard, netmon.NewStatic())
+	bridge, err := NewBridge(logger.Discard, &net.Dialer{})
 	if err != nil {
 		t.Fatalf("NewBridge: %v", err)
 	}

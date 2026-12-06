@@ -23,6 +23,9 @@ interface ProxySettingsDataSource {
       settings: ProxySettings,
       callback: (Result<ProxySettings>) -> Unit,
   )
+
+  /** Checks that the configured proxy can reach the Tailscale servers. */
+  fun test(scope: CoroutineScope, callback: (Result<Unit>) -> Unit)
 }
 
 class ProxySettingsDataSourceImpl : ProxySettingsDataSource {
@@ -45,5 +48,9 @@ class ProxySettingsDataSourceImpl : ProxySettingsDataSource {
       result.onSuccess { _proxySettings.value = it }
       callback(result)
     }
+  }
+
+  override fun test(scope: CoroutineScope, callback: (Result<Unit>) -> Unit) {
+    Client(scope).proxyTest(callback)
   }
 }

@@ -74,20 +74,24 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Building the release $tag"
 
-      - name: Build the debug APK
-        run: make tailscale-debug.apk
-
-      - name: Build the signed release bundle
+      - name: Set up the signing keystore
+        id: signing
         env:
-          JKS_PATH: ${{ secrets.JKS_PATH }}
+          JKS_BASE64: ${{ secrets.JKS_BASE64 }}
           JKS_PASSWORD: ${{ secrets.JKS_PASSWORD }}
         run: |
           set -eu
-          if [ -z "$JKS_PASSWORD" ] || [ -z "$JKS_PATH" ] || [ ! -f "$JKS_PATH" ]; then
-            echo "No signing keystore is configured, skipping the signed release bundle"
-            exit 0
+          if [ -z "$JKS_BASE64" ] || [ -z "$JKS_PASSWORD" ]; then
+            echo "No signing keystore is configured, the release APK cannot be signed"
+            exit 1
           fi
-          make release
+          echo "$JKS_BASE64" | base64 -d > "$RUNNER_TEMP/tailscale.jks"
+          echo "JKS_PATH=$RUNNER_TEMP/tailscale.jks" >> "$GITHUB_ENV"
+          echo "JKS_PASSWORD=$JKS_PASSWORD" >> "$GITHUB_ENV"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build the signed release APK
+        run: make release-apk
 
       - name: Collect the release notes
         id: notes
@@ -118,9 +122,13 @@ jobs:
           NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
         run: |
           set -u
-          assets=(tailscale-debug.apk)
-          if [ -f tailscale-release.aab ]; then
-            assets+=(tailscale-release.aab)
+          assets=()
+          if [ -f tailscale-release.apk ]; then
+            assets+=(tailscale-release.apk)
+          fi
+          if [ ${#assets[@]} -eq 0 ]; then
+            echo "No artifact was built"
+            exit 1
           fi
           log="$RUNNER_TEMP/gh-release.log"
 

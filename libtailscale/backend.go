@@ -54,6 +54,11 @@ type App struct {
 	policyStore       *syspolicyStore
 	logIDPublicAtomic atomic.Pointer[logid.PublicID]
 
+	// proxyMgr is the manager of the user's proxy configuration. It is
+	// created as early as possible, so that the proxy is used by all the
+	// connections made by the app.
+	proxyMgr *proxyManager
+
 	localAPIHandler http.Handler
 	backend         *ipnlocal.LocalBackend
 	ready           sync.WaitGroup
@@ -387,13 +392,10 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	dialer := new(tsdial.Dialer)
 
 	// The user's proxy configuration, if any, is applied to the
-	// connections made by the app. It must be set up before the engine is
-	// created, as the engine starts making connections right away.
-	proxyMgr, err := newProxyManager(logf, b.netMon, a.store)
-	if err != nil {
-		log.Printf("runBackend: unable to set up the proxy: %v", err)
-	} else {
-		dialer.SetSystemDialer(proxyMgr.systemDial)
+	// connections made by the app.
+	if a.proxyMgr != nil {
+		a.proxyMgr.setNetMon(b.netMon)
+		dialer.SetSystemDialer(a.proxyMgr.systemDial)
 	}
 
 	vf := &VPNFacade{
@@ -440,12 +442,15 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 		engine.Close()
 		return nil, fmt.Errorf("runBackend: NewLocalBackend: %v", err)
 	}
-	if proxyMgr != nil {
+	if a.proxyMgr != nil {
 		// Re-establish the app's connections when the proxy
-		// configuration changes.
-		proxyMgr.setRebind(func() {
+		// configuration changes, so that they go through the new proxy.
+		a.proxyMgr.setRebind(func() {
 			if err := lb.DebugRebind(); err != nil {
 				log.Printf("proxy: unable to rebind after changing the proxy configuration: %v", err)
+			}
+			if err := lb.DebugBreakDERPConns(); err != nil {
+				log.Printf("proxy: unable to break the DERP connections after changing the proxy configuration: %v", err)
 			}
 		})
 	}

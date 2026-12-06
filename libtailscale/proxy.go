@@ -4,6 +4,7 @@
 package libtailscale
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"tailscale.com/envknob"
 	"tailscale.com/ipn/localapi"
@@ -45,6 +47,9 @@ const proxyConfigKey = "proxyconfig"
 // used to route the Tailscale traffic through the proxy, as the DERP
 // connections are themselves made through the proxy.
 const alwaysDERPKnob = "TS_DEBUG_ALWAYS_USE_DERP"
+
+// proxyTestTarget is the address used to check that the proxy works.
+const proxyTestTarget = "controlplane.tailscale.com:443"
 
 // ProxyConfig is the user-configurable proxy configuration.
 //
@@ -109,9 +114,12 @@ func (c ProxyConfig) validate() error {
 // proxyManager owns the user's proxy configuration and applies it to the
 // connections made by the app.
 type proxyManager struct {
-	logf   logger.Logf
+	logf  logger.Logf
+	store *stateStore
+
+	// netMon is the network monitor of the app. It is set once the backend
+	// is created.
 	netMon *netmon.Monitor
-	store  *stateStore
 
 	// rebind is called after the configuration changes, so that the new
 	// connections are made using the new configuration. It is nil until
@@ -134,25 +142,49 @@ var proxyManagerPtr atomic.Pointer[proxyManager]
 
 // newProxyManager returns a new proxy manager, restoring the persisted proxy
 // configuration and applying it.
-func newProxyManager(logf logger.Logf, netMon *netmon.Monitor, store *stateStore) (*proxyManager, error) {
-	bridge, err := proxy.NewBridge(logf, netMon)
+//
+// It is created as early as possible, so that the proxy function is
+// installed before the app makes any HTTP request.
+func newProxyManager(logf logger.Logf, store *stateStore) (*proxyManager, error) {
+	m := &proxyManager{
+		logf:  logf,
+		store: store,
+	}
+	m.cfg = m.load()
+
+	// The local bridge forwards the connections to the user's proxy. It
+	// is used by the components that only support HTTP proxies.
+	bridge, err := proxy.NewBridge(logf, &outboundDialer{m: m})
 	if err != nil {
 		return nil, fmt.Errorf("unable to start the local proxy bridge: %w", err)
 	}
-	m := &proxyManager{
-		logf:        logf,
-		netMon:      netMon,
-		store:       store,
-		bridge:      bridge,
-		netnsDialer: netns.NewDialer(logf, netMon),
-	}
-	m.cfg = m.load()
+	m.bridge = bridge
+
 	proxyManagerPtr.Store(m)
+
+	// Install the proxy function used by the app's HTTP clients, such as
+	// the one used to talk to the control plane. It has to be done before
+	// the first HTTP request, as it can only be set once.
+	//
+	// If it fails, the connections made by the app are still made through
+	// the proxy, as the proxy dialer is used for all of them, but the
+	// components that only support HTTP proxies, such as the DERP client,
+	// will connect directly.
 	if err := tshttpproxy.SetProxyFunc(m.proxyFunc); err != nil {
 		logf("proxy: unable to install the proxy function: %v", err)
 	}
+
 	m.apply()
 	return m, nil
+}
+
+// setNetMon sets the network monitor of the app, which is used to dial
+// outside of the Tailscale tunnel.
+func (m *proxyManager) setNetMon(nm *netmon.Monitor) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.netMon = nm
+	m.netnsDialer = netns.NewDialer(m.logf, nm)
 }
 
 // load returns the persisted proxy configuration, or the default
@@ -223,12 +255,23 @@ func (m *proxyManager) set(cfg ProxyConfig) error {
 
 // apply applies the current configuration to the running app.
 func (m *proxyManager) apply() {
+	cfg := m.current()
+
+	// Setting the target closes the connections that are currently using
+	// the previous proxy, so that the new connections are made through
+	// the new proxy.
 	m.bridge.SetTarget(m.target())
+
+	if cfg.Enabled {
+		m.logf("proxy: using the %s proxy at %s (route the Tailscale traffic: %v)",
+			cfg.Type, cfg.address(), cfg.RouteTailscaleTraffic)
+	} else {
+		m.logf("proxy: not using a proxy")
+	}
 
 	// Routing the Tailscale traffic through the proxy is done by relaying
 	// all the peer traffic over DERP, whose connection is made through
 	// the proxy.
-	cfg := m.current()
 	setAlwaysDERP(cfg.Enabled && cfg.RouteTailscaleTraffic)
 
 	if m.rebind != nil {
@@ -256,6 +299,8 @@ func (m *proxyManager) proxyFunc(req *url.URL) (*url.URL, error) {
 // systemDial is the dialer used for the connections that must not be routed
 // through the Tailscale tunnel, such as the connections to the control
 // plane.
+//
+// When the proxy is enabled, all those connections go through the proxy.
 func (m *proxyManager) systemDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	if isLoopbackAddr(addr) {
 		// The local proxy bridge is reached over the loopback interface.
@@ -263,12 +308,43 @@ func (m *proxyManager) systemDial(ctx context.Context, network, addr string) (ne
 		// dial it directly.
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	cfg := m.current()
-	if t := m.target(); t != nil && cfg.RouteTailscaleTraffic && t.Address != addr {
-		// The user asked for the traffic to be routed through the proxy.
-		return t.Dial(ctx, m.netnsDialer, network, addr)
+	if t := m.target(); t != nil && t.Address != addr {
+		// The user asked for the connections to be made through the
+		// proxy.
+		return t.Dial(ctx, &outboundDialer{m: m}, network, addr)
 	}
-	return m.netnsDialer.DialContext(ctx, network, addr)
+	return m.dialOutbound(ctx, network, addr)
+}
+
+// dialOutbound dials addr outside of the Tailscale tunnel.
+func (m *proxyManager) dialOutbound(ctx context.Context, network, addr string) (net.Conn, error) {
+	m.mu.Lock()
+	d := m.netnsDialer
+	m.mu.Unlock()
+	if d == nil {
+		// The backend is not running yet, dial directly.
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	return d.DialContext(ctx, network, addr)
+}
+
+// outboundDialer dials outside of the Tailscale tunnel, skipping the
+// network binding for the loopback addresses.
+type outboundDialer struct {
+	m *proxyManager
+}
+
+func (d *outboundDialer) Dial(network, addr string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, addr)
+}
+
+func (d *outboundDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if isLoopbackAddr(addr) {
+		// Binding a loopback socket to the current network fails, so
+		// dial it directly.
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	return d.m.dialOutbound(ctx, network, addr)
 }
 
 // setAlwaysDERP enables or disables the use of the direct UDP connections,
@@ -299,6 +375,7 @@ func isLoopbackAddr(addr string) bool {
 
 func init() {
 	localapi.Register("proxy-settings", serveProxySettings)
+	localapi.Register("proxy-test", serveProxyTest)
 }
 
 // serveProxySettings serves the "proxy-settings" localapi endpoint, which
@@ -328,6 +405,48 @@ func serveProxySettings(h *localapi.Handler, w http.ResponseWriter, r *http.Requ
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// serveProxyTest serves the "proxy-test" localapi endpoint, which checks
+// that the proxy can reach the Tailscale servers.
+func serveProxyTest(h *localapi.Handler, w http.ResponseWriter, r *http.Request) {
+	m := proxyManagerPtr.Load()
+	if m == nil {
+		http.Error(w, "the proxy is not available", http.StatusServiceUnavailable)
+		return
+	}
+	if m.target() == nil {
+		http.Error(w, "the proxy is not enabled", http.StatusBadRequest)
+		return
+	}
+	if err := m.test(); err != nil {
+		log.Printf("proxy: the proxy test failed: %v", err)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	log.Printf("proxy: the proxy test succeeded")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// test checks that the proxy can reach the Tailscale servers, the same way
+// the app does it.
+func (m *proxyManager) test() error {
+	conn, err := net.DialTimeout("tcp", m.bridge.Addr(), 10*time.Second)
+	if err != nil {
+		return fmt.Errorf("unable to connect to the local proxy bridge: %w", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", proxyTestTarget, proxyTestTarget)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		return fmt.Errorf("unable to read the response from the proxy: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the proxy refused the connection to %s: %s", proxyTestTarget, resp.Status)
+	}
+	return nil
 }
 
 // writeProxyConfig writes cfg as the JSON response to w.

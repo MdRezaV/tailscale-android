@@ -55,6 +55,7 @@ private object Endpoint {
   const val ENABLE_EXIT_NODE = "set-use-exit-node-enabled"
   const val FAVORITES = "pins"
   const val PROXY_SETTINGS = "proxy-settings"
+  const val PROXY_TEST = "proxy-test"
 }
 
 typealias StatusResponseHandler = (Result<IpnState.Status>) -> Unit
@@ -225,6 +226,11 @@ class Client(
   ) {
     val body = Json.encodeToString(settings).toByteArray()
     return post(Endpoint.PROXY_SETTINGS, body, responseHandler = responseHandler)
+  }
+
+  /** Checks that the configured proxy can reach the Tailscale servers. */
+  fun proxyTest(responseHandler: (Result<Unit>) -> Unit) {
+    return post(Endpoint.PROXY_TEST, timeoutMillis = 60000L, responseHandler = responseHandler)
   }
 
   private inline fun <reified T> get(

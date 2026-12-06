@@ -23,8 +23,6 @@ import (
 	"sync"
 
 	xproxy "golang.org/x/net/proxy"
-	"tailscale.com/net/netmon"
-	"tailscale.com/net/netns"
 	"tailscale.com/types/logger"
 )
 
@@ -138,8 +136,10 @@ func (c *bufferedConn) Read(b []byte) (int, error) {
 // It listens on the loopback interface, so that it can be used by the
 // components that only support HTTP proxies.
 type Bridge struct {
-	logf   logger.Logf
-	netMon *netmon.Monitor
+	logf logger.Logf
+
+	// forward is used to connect to the upstream proxy.
+	forward Dialer
 
 	// addr is the "127.0.0.1:port" address the bridge listens on.
 	addr string
@@ -147,24 +147,20 @@ type Bridge struct {
 	mu     sync.Mutex
 	target *Target
 	conns  map[net.Conn]struct{}
-
-	// forwardDialer dials the upstream proxy outside of the Tailscale
-	// tunnel.
-	forwardDialer Dialer
 }
 
 // NewBridge starts a local proxy bridge listening on the loopback
-// interface.
-func NewBridge(logf logger.Logf, netMon *netmon.Monitor) (*Bridge, error) {
+// interface. The forward dialer is used to connect to the upstream proxy.
+func NewBridge(logf logger.Logf, forward Dialer) (*Bridge, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	b := &Bridge{
-		logf:   logf,
-		netMon: netMon,
-		addr:   ln.Addr().String(),
-		conns:  map[net.Conn]struct{}{},
+		logf:    logf,
+		forward: forward,
+		addr:    ln.Addr().String(),
+		conns:   map[net.Conn]struct{}{},
 	}
 	go b.serve(ln)
 	return b, nil
@@ -211,16 +207,11 @@ func (b *Bridge) Target() *Target {
 	return b.target
 }
 
-// forward returns the dialer used to connect to the upstream proxy. It
-// dials outside of the Tailscale tunnel, and on Android it protects the
+// forwardDialer returns the dialer used to connect to the upstream proxy.
+// It dials outside of the Tailscale tunnel, and on Android it protects the
 // socket from the VPN.
-func (b *Bridge) forward() Dialer {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.forwardDialer == nil {
-		b.forwardDialer = netns.NewDialer(b.logf, b.netMon)
-	}
-	return b.forwardDialer
+func (b *Bridge) forwardDialer() Dialer {
+	return b.forward
 }
 
 // trackConn remembers a connection so that it can be closed when the
@@ -265,7 +256,8 @@ func (b *Bridge) handleConn(c net.Conn) {
 		b.writeError(c, http.StatusServiceUnavailable, "no proxy is configured")
 		return
 	}
-	upstream, err := t.Dial(context.Background(), b.forward(), "tcp", target)
+	b.logf("proxy: forwarding the connection to %s through the %s proxy at %s", target, t.Type, t.Address)
+	upstream, err := t.Dial(context.Background(), b.forwardDialer(), "tcp", target)
 	if err != nil {
 		b.logf("proxy: unable to connect to %q through the proxy: %v", target, err)
 		b.writeError(c, http.StatusBadGateway, err.Error())
