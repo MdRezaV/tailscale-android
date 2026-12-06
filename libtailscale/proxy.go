@@ -239,7 +239,28 @@ func newProxyManager(logf logger.Logf, store *stateStore) (*proxyManager, error)
 	}
 
 	m.apply()
+	m.startWatch()
 	return m, nil
+}
+
+// startWatch starts the goroutine that watches the configuration, and sets
+// the VPN up again if the configuration changed while the backend was not
+// ready to do it.
+func (m *proxyManager) startWatch() {
+	go func() {
+		for {
+			time.Sleep(30 * time.Second)
+			m.mu.Lock()
+			pending := m.pendingReconfigure
+			m.pendingReconfigure = false
+			reconfigure := m.reconfigure
+			m.mu.Unlock()
+			if pending && reconfigure != nil {
+				m.logf("proxy: the configuration changed before the app was ready, setting the VPN up again")
+				reconfigure()
+			}
+		}
+	}()
 }
 
 // setNetMon sets the network monitor of the app, which is used to dial

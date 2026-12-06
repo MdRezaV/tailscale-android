@@ -236,12 +236,14 @@ private fun ProxySettingsScreen(
               )
             },
         )
+      }
 
-        if (status != null) {
-          Lists.ItemDivider()
-          ProxyStatusSection(status = status, onRefresh = onRefreshStatus)
-        }
+      if (status != null) {
+        Lists.ItemDivider()
+        ProxyStatusSection(status = status, onRefresh = onRefreshStatus)
+      }
 
+      if (state.enabled) {
         Lists.ItemDivider()
         ListItem(
             colors = MaterialTheme.colorScheme.listItem,
