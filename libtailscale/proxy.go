@@ -246,6 +246,9 @@ func newProxyManager(logf logger.Logf, store *stateStore) (*proxyManager, error)
 // startWatch starts the goroutine that watches the configuration, and sets
 // the VPN up again if the configuration changed while the backend was not
 // ready to do it.
+//
+// It also logs the state of the proxy regularly, so that it can be seen in
+// the logs.
 func (m *proxyManager) startWatch() {
 	go func() {
 		for {
@@ -258,6 +261,13 @@ func (m *proxyManager) startWatch() {
 			if pending && reconfigure != nil {
 				m.logf("proxy: the configuration changed before the app was ready, setting the VPN up again")
 				reconfigure()
+			}
+			st := m.status()
+			m.logf("proxy: status: enabled=%v address=%q route the Tailscale traffic=%v route the device traffic=%v, the device traffic is routed through the app=%v, %v packets and %v connections went through the proxy, %v connections failed",
+				st.Enabled, st.Address, st.RouteTailscaleTraffic, st.RouteDeviceTraffic,
+				st.DeviceTrafficRouted, st.InterceptedPackets, st.Connections, st.FailedConnections)
+			if st.LastError != "" {
+				m.logf("proxy: last error: %s", st.LastError)
 			}
 		}
 	}()
